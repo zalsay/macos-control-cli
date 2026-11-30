@@ -1,5 +1,7 @@
 # macos-ble-control (mbc)
 
+Ubuntu 本机 X11 单屏请看 [MBC Linux 版](../docs/MBC-UBUNTU.md)。以下是 macOS 版说明。
+
 MCC 项目内的 ESP32-S3 BLE 控制客户端，使用 Swift、CoreBluetooth 和 CoreGraphics。源码从此前 `/Volumes/RC500/dev/esp32-s3-mouse-probe` 中已经验证的客户端纳入，保留原参数和 NUS 协议，不依赖该目录运行或构建，也不包含 ESP 固件、闪存备份或实验环境。
 
 - `MBCMain.swift`：复用原 BLE 连接、顺序写入、回执和命令超时逻辑。
