@@ -1,8 +1,8 @@
 {
   "name": "safarier-dsh-sfa-tool",
-  "version": "0.1.0",
+  "version": "0.3.0",
   "private": true,
-  "description": "Safarier browser control with DSH session ownership",
+  "description": "Stateless DSH adapter for native Safarier control",
   "type": "module",
   "main": "./index.js",
   "files": ["index.js", "cordis.patch.yml", "README.md"],

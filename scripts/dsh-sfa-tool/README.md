@@ -1,32 +1,56 @@
 # DSH SFA tool
 
-Use `sfa` in DSH instead of sending SFA commands through Bash. The tool takes a
-profile UUID and binds a verified connection to the initiating DSH session.
-For example:
+Use `sfa` in DSH to forward one native Safarier control command per call.
+Connect to a running environment using its profile UUID:
 
 ```json
 {"operation":"connect","profile":"01234567-89ab-cdef-0123-456789abcdef"}
 ```
 
-Use the same profile with `state`, `observe`, `navigate`, `click-target`,
-`click`, `press`, `type` and `release`. No connection ID needs to be copied among
-calls. A duplicate `connect` from the owning session reuses its connection;
-other sessions get `SESSION_BUSY`. The lock is taken before a connect call and
-held until a verified release. Independent profiles have independent locks.
+Pass the `connection` UUID from the native reply to subsequent browser
+operations. For example:
 
-For a cold launch, explicitly include `"startIfNeeded":true` with `connect`
-(and optionally an HTTP(S) `url`). Launch is attempted at most once, only if
-native connect first reports `RUNNER_EXITED`, and while holding the profile
-lock. No standalone launch is exposed. `stop` requires ownership but returns
-`STOP_UNSUPPORTED`: the native CLI cannot gracefully stop a single browser
-environment. `release` relinquishes control and keeps its browser open.
+```json
+{"operation":"observe","connection":"31234567-89ab-cdef-0123-456789abcdef"}
+```
 
-If a connect or release receipt is missing or ambiguous, do not retry or
-restart: the lock stays reserved and the tool reports `RECOVERY_REQUIRED` on
-later operations by that owner. Check the original receipt and coordinate with
-the operator. Locks survive plugin reloads within the same DSH process, not
-process restarts. Raw shell/CLI and other DSH processes do not share these locks.
-Native Safarier authorization and validation remain in effect.
+After opening the page's file chooser, pass 1–20 absolute file paths on
+the Mac (not paths on the NAS or a remote DSH client). No frame is required:
+
+```json
+{"operation":"select-file","connection":"31234567-89ab-cdef-0123-456789abcdef","paths":["/absolute/path/EP43.mp4"]}
+```
+
+The native reply is not proof that the site accepted the upload; use
+`observe` to verify it. The supported `sfa control` commands are:
+
+- Diagnostics (no UUID): `status`, `capabilities`.
+- Session: `connect` (profile UUID), `state`, `observe`, `cancel`, `disconnect`,
+  `release`.
+- Browser: `navigate`, `click-target`, `select-file`, `move`, `mouseDown`,
+  `mouseUp`, `click`, `press`, `back`, `type`.
+
+The pointer operations take `frame`, `x`, `y`; `click` also accepts optional
+`count` (1 or 2). `press` takes `frame` and `key`, with optional `shift`.
+`click` and `press` accept the native `waitNavigation` compatibility flag
+for a single click or Enter; it does not verify navigation. `back` takes a
+`frame`; `type` sends `text` via stdin.
+
+Daemon lifecycle, Host authorization, runtime/app overrides, and top-level
+Manager CLI commands (such as browser launch and foreground) are not exposed.
+The tool only targets the configured default local SFA instance.
+
+Starting in 0.2.0, the tool does not keep a profile lock, connection ID, or
+cached reply. Safarier decides admission and session validity, and the tool
+returns its structured replies unchanged. If no valid native reply is
+available, only that call reports `INDETERMINATE_RESULT`; it is not retried.
+An indeterminate result does not prove the operation had no effect.
+
+`connect` no longer accepts `startIfNeeded` or an initial URL. Start a stopped
+environment separately in Manager, then connect. There is no `stop` operation
+in this plugin. `release` relinquishes control while keeping the browser open.
+Update older DSH workflows to pass `connection` instead of `profile` after
+connecting.
 
 ## Test and package
 
@@ -41,7 +65,7 @@ bundle-add workflow and the packaged tarball; for example, with that runtime's
 `DSH_HOME` and launcher already selected:
 
 ```sh
-dsh plugin --profile web add --save-exact /absolute/path/safarier-dsh-sfa-tool-0.1.0.tgz
+dsh plugin --profile web add --save-exact /absolute/path/safarier-dsh-sfa-tool-0.3.0.tgz
 ```
 
 The runtime expects the installed local launcher at `~/.local/bin/sfa` and

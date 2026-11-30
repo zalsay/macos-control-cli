@@ -7,44 +7,72 @@ export const inject = ['tools']
 
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
 const uuid = v => typeof v === 'string' && UUID.test(v)
-const fail = (error) => ({ status: 'error', error })
-const uncertain = () => fail('INDETERMINATE_RESULT')
-const connectRejected = new Set([
-  'RUNNER_EXITED', 'PROFILE_ALREADY_RUNNING', 'PROFILE_NOT_ALLOWED', 'SESSION_BUSY',
-  'UNAUTHORIZED', 'INVALID_REQUEST', 'BACKGROUND_LAUNCH_UNVERIFIED', 'REPLAY_WINDOW_FULL',
-])
-
-// Shared by registrations in the same DSH process, including plugin reloads.
-const lockKey = Symbol.for('safarier.dsh.sfa-tool.profile-lock.v1')
-const processLocks = (globalThis[lockKey] ??= new Map())
+const fail = error => ({ status: 'error', error })
+const coordinates = ['frame', 'x', 'y']
+const coordinateOps = ['move', 'mouseDown', 'mouseUp', 'click']
+const diagnostics = ['status', 'capabilities']
 const operations = {
-  connect: ['startIfNeeded', 'url'], release: [], stop: [], state: [], observe: [],
-  navigate: ['url'], 'click-target': ['target'], click: ['frame', 'x', 'y'],
-  press: ['frame', 'key'], type: ['frame', 'text'],
+  status: [], capabilities: [], connect: [], release: [], disconnect: [], cancel: [],
+  state: [], observe: [], navigate: ['url'], 'click-target': ['target'],
+  'select-file': ['paths'], move: coordinates, mouseDown: coordinates, mouseUp: coordinates,
+  click: [...coordinates, 'count', 'waitNavigation'],
+  press: ['frame', 'key', 'shift', 'waitNavigation'], back: ['frame'], type: ['frame', 'text'],
 }
 
-function validURL(raw) {
-  try {
-    if (typeof raw !== 'string' || raw.length > 4096) return false
-    const url = new URL(raw)
-    return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password
-  } catch { return false }
-}
+// Validate the tool's argument shape and construct literal argv. SFA, not
+// DSH, decides whether an input, profile, or connection is usable.
+const argvValue = v => typeof v === 'string' && !v.startsWith('--') && !v.includes('\0')
 
-function validArgs(args) {
-  if (!args || !uuid(args.profile) || !Object.hasOwn(operations, args.operation)) return false
-  const { operation, startIfNeeded, url, frame, target, x, y, key, text } = args
-  const fields = ['profile', 'operation', ...operations[operation]]
-  if (Object.keys(args).some(k => !fields.includes(k))) return false
-  if (operation === 'connect') return (startIfNeeded === undefined || typeof startIfNeeded === 'boolean') &&
-    (url === undefined || (startIfNeeded === true && validURL(url)))
-  if (operation === 'navigate') return validURL(url)
-  if (operation === 'click-target') return typeof target === 'string' && !!target.trim() && target.length <= 512 && !target.startsWith('--') && !/\p{Cc}/u.test(target)
-  if (operation === 'click') return uuid(frame) && [x, y].every(v => Number.isFinite(v) && v >= 0)
-  if (operation === 'press') return uuid(frame) && typeof key === 'string' &&
-    /^(Backspace|Delete|Enter|Tab|Escape|Left|Right|Up|Down|Home|End|PageUp|PageDown)$/.test(key)
-  if (operation === 'type') return uuid(frame) && typeof text === 'string' && !!text && Buffer.byteLength(text) <= 16384
-  return true
+function operationArgs(args) {
+  if (!args || typeof args.operation !== 'string' || !Object.hasOwn(operations, args.operation)) return null
+  const { operation: op, url, target, frame, x, y, key, text, paths, count, shift, waitNavigation } = args
+  const id = diagnostics.includes(op) ? null : op === 'connect' ? 'profile' : 'connection'
+  const fields = ['operation', ...operations[op]]
+  if (id) fields.push(id)
+  if ((id && !uuid(args[id])) || Object.keys(args).some(k => !fields.includes(k))) return null
+
+  const argv = ['control', op]
+  if (id) argv.push('--' + id, args[id])
+  if (op === 'navigate') {
+    if (!argvValue(url)) return null
+    argv.push('--url', url)
+  }
+  if (op === 'click-target') {
+    if (!argvValue(target)) return null
+    argv.push('--target', target)
+  }
+  if (op === 'select-file') {
+    if (!Array.isArray(paths) || paths.length < 1 || paths.length > 20) return null
+    for (const path of paths) {
+      if (!argvValue(path) || !path.startsWith('/')) return null
+      argv.push('--path', path)
+    }
+  }
+  if (operations[op].includes('frame')) {
+    if (!uuid(frame)) return null
+    argv.push('--frame', frame)
+  }
+  if (coordinateOps.includes(op)) {
+    if (![x, y].every(Number.isFinite)) return null
+    argv.push('--x', String(x), '--y', String(y))
+  }
+  if (op === 'click' && count !== undefined) {
+    if (!Number.isSafeInteger(count)) return null
+    argv.push('--count', String(count))
+  }
+  if (op === 'press') {
+    if (!argvValue(key)) return null
+    argv.push('--key', key)
+    if (shift !== undefined && typeof shift !== 'boolean') return null
+    if (shift) argv.push('--shift')
+  }
+  if (waitNavigation !== undefined && typeof waitNavigation !== 'boolean') return null
+  if (waitNavigation) argv.push('--wait-navigation')
+  if (op === 'type') {
+    if (typeof text !== 'string') return null
+    argv.push('--text-stdin')
+  }
+  return argv
 }
 
 function nativeCLI(argv, { signal, stdin } = {}) {
@@ -55,8 +83,6 @@ function nativeCLI(argv, { signal, stdin } = {}) {
       if (!error) result = { code: 0, stdout }
       else if (Number.isInteger(error.code) && !error.killed) result = { code: error.code, stdout }
     })
-    // The callback may fire on abort before the subprocess exits. Do not
-    // relinquish the in-flight slot while the child still owns its pipes.
     child.once('close', () => resolve(result))
     child.stdin?.on('error', () => {})
     child.stdin?.end(stdin)
@@ -66,111 +92,43 @@ function nativeCLI(argv, { signal, stdin } = {}) {
 function controlReply({ code, stdout } = {}) {
   try {
     const r = JSON.parse(stdout)
-    if (r.version !== 1 || !uuid(r.requestID)) return uncertain()
-    if (code === 0 && r.status === 'ok' && r.error === undefined) return r
-    if (code === 1 && r.status === 'error' && typeof r.error === 'string' && /^[A-Z_]+$/.test(r.error)) return r
+    if (r.version === 1 && uuid(r.requestID)) {
+      if (code === 0 && r.status === 'ok') return r
+      if (code === 1 && r.status === 'error' && typeof r.error === 'string') return r
+    }
   } catch { /* A missing or truncated reply is not proof of refusal. */ }
-  return uncertain()
+  return fail('INDETERMINATE_RESULT')
 }
 
-function releaseConfirmed(r, profile) {
-  const receipt = r.controlReleased
-  return r.status === 'ok' && receipt?.target?.profileID?.toLowerCase?.() === profile &&
-    ['inputReleased', 'artifactsCleaned', 'browserRetained', 'manualInteractionEnabled'].every(k => receipt[k] === true)
-}
-
-function operationArgs(args, connection) {
-  const { operation: op, url, target, frame, x, y, key } = args
-  const argv = ['control', op, '--connection', connection]
-  if (op === 'navigate') argv.push('--url', url)
-  if (op === 'click-target') argv.push('--target', target)
-  if (['click', 'press', 'type'].includes(op)) argv.push('--frame', frame)
-  if (op === 'click') argv.push('--x', String(x), '--y', String(y))
-  if (op === 'press') argv.push('--key', key)
-  if (op === 'type') argv.push('--text-stdin')
-  return argv
-}
-
-export function createSfaTool({ run = nativeCLI, locks = processLocks } = {}) {
-  async function invoke(argv, options) {
-    try { return await run(argv, options) } catch { return { code: null, stdout: '' } }
-  }
+export function createSfaTool({ run = nativeCLI } = {}) {
   return {
     name: 'sfa',
-    description: 'Control Safarier through a DSH-session-owned connection. Use this tool instead of Bash sfa. Connect before operations, release when done. Cold-start only with connect and explicit startIfNeeded. Release preserves the browser; native browser stop is unavailable.',
+    description: 'Forward one native Safarier control command. Connect to a running profile by UUID and pass the returned connection UUID to browser operations. Status and capabilities need neither UUID. To supply files to an open chooser, use select-file with paths on the Mac. Release keeps the browser open. The tool does not launch or stop browsers, remember connections, or retry.',
     parameters: {
       operation: { type: 'string', enum: Object.keys(operations), required: true },
-      profile: { type: 'string', required: true, description: 'Safarier profile UUID (not a name)' },
-      startIfNeeded: { type: 'boolean', description: 'Explicitly allow connect to cold-launch a stopped browser' },
+      profile: { type: 'string', description: 'Profile UUID; required for connect only' },
+      connection: { type: 'string', description: 'Native connection UUID returned by connect; required except for connect, status and capabilities' },
       url: { type: 'string' }, target: { type: 'string' }, frame: { type: 'string' },
       x: { type: 'number' }, y: { type: 'number' }, key: { type: 'string' }, text: { type: 'string' },
+      paths: { type: 'array', items: { type: 'string' }, description: 'For select-file: 1–20 absolute paths on the Mac, for the currently open browser file chooser' },
+      count: { type: 'integer', description: 'Optional click count (1 or 2)' },
+      shift: { type: 'boolean', description: 'For press: hold Shift with a supported key' },
+      waitNavigation: { type: 'boolean', description: 'Native compatibility flag for a single click or Enter; does not verify navigation' },
     },
     output: {
       schema: { type: 'object', additionalProperties: true },
       render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }],
     },
     async execute(args, exec) {
-      const owner = exec?.agent?.session?.id
+      const argv = operationArgs(args)
+      if (!argv) return fail('INVALID_REQUEST')
       const signal = exec?.signal
-      if (typeof owner !== 'string' || !owner) return fail('DSH_SESSION_REQUIRED')
-      if (!validArgs(args)) return fail('INVALID_REQUEST')
       if (signal?.aborted) return fail('CANCELLED')
-      const { operation: op } = args
-      const profile = args.profile.toLowerCase()
-      let entry = locks.get(profile)
-      if (entry && (entry.owner !== owner || entry.inFlight)) return fail('SESSION_BUSY')
-      if (entry?.uncertain) return fail('RECOVERY_REQUIRED')
-      if (op === 'connect') {
-        if (entry?.connection) return { ...entry.reply, reused: true }
-        // Synchronous reservation before the first await prevents two callers
-        // (including simultaneous cold starts) from reaching the same profile.
-        entry = { owner, inFlight: true }
-        locks.set(profile, entry)
-        const connect = async () => controlReply(await invoke(['control', 'connect', '--profile', profile], { signal }))
-        try {
-          let reply = await connect()
-          if (reply.error === 'RUNNER_EXITED' && args.startIfNeeded === true && !signal?.aborted) {
-            const launch = ['launch', profile]
-            if (args.url !== undefined) launch.push('--url', args.url)
-            // Native launch has its own profile-running guard. Exit 0 means its
-            // registration was requested, not that control has been acquired.
-            if ((await invoke(launch, { signal })).code !== 0 || signal?.aborted) {
-              entry.uncertain = true
-              return uncertain()
-            }
-            reply = await connect()
-          }
-          if (reply.status === 'ok' && uuid(reply.connection)) {
-            entry.connection = reply.connection
-            entry.reply = reply
-            return reply
-          }
-          if (connectRejected.has(reply.error)) {
-            locks.delete(profile)
-            return reply
-          }
-          entry.uncertain = true
-          return uncertain()
-        } finally { entry.inFlight = false }
-      }
-      if (!entry?.connection) return fail('CONNECT_REQUIRED')
-      if (op === 'stop') return fail('STOP_UNSUPPORTED')
-      entry.inFlight = true
       try {
-        const reply = controlReply(await invoke(operationArgs(args, entry.connection), { signal, stdin: args.text }))
-        if (op === 'release') {
-          if (releaseConfirmed(reply, profile)) locks.delete(profile)
-          // Only native, explicitly retryable no-effect rejections are safe
-          // to leave in the ordinary active state after an attempted release.
-          else if (!['SESSION_BUSY', 'INVALID_POINTER_STATE'].includes(reply.error)) {
-            entry.uncertain = true
-            return reply.status === 'ok' ? fail('CLEANUP_UNCONFIRMED') : reply
-          }
-        } else if (['SESSION_NOT_FOUND', 'SESSION_EXPIRED'].includes(reply.error)) {
-          entry.uncertain = true
-        }
-        return reply
-      } finally { entry.inFlight = false }
+        return controlReply(await run(argv, { signal, stdin: args.text }))
+      } catch {
+        return fail('INDETERMINATE_RESULT')
+      }
     },
   }
 }

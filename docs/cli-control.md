@@ -67,11 +67,11 @@ Manager 唯一性检查只计入已完成 GUI 启动且未退出的应用；同 
 
 AppleEvents 权限查询和业务请求均使用已核验 Manager 的系统进程序列号（PSN），绑定这一次进程启动。不会再按 bundle ID 查找接收者，避免同一可执行文件的 `sfa daemon` 被系统选成目标。PID 只用于从已持有的 Manager 获取并核验进程身份，不直接作为 AppleEvent 地址；Manager 更换时仍需重新建立客户端。
 
-### DSH 中的并发控制
+### DSH 的 SFA 转发工具
 
-Safarier 内置 DSH 可安装独立的 [SFA tool bundle](../scripts/dsh-sfa-tool/README.md)。同一个环境的自动化任务应统一使用这个 tool，不要混用 DSH 的 Bash、另一个 DSH 进程或直接调用 `sfa`：这个锁只协调同一 DSH 进程内的 tool 调用，并不替代 Manager 的 profile 和会话校验。
+Safarier 内置 DSH 可安装独立的 [SFA tool bundle](../scripts/dsh-sfa-tool/README.md)。插件只把一次调用转换成一条原生 `sfa control` 命令并透传结构化回执，不维护环境锁、缓存连接或拦截后续请求。并发、授权和会话有效性由原生 SFA 后端判断。`status`、`capabilities` 不传 UUID；`connect` 传 `profile`；其他浏览器操作显式传原生回执返回的 `connection`。`select-file` 另传 Mac 本机绝对路径组成的 `paths` 数组，要求页面文件选择器已打开。
 
-冷启动必须由显式 `connect` 请求取得环境锁后进行；已运行的浏览器不应重复 launch。任务完成时通过 tool 交还控制，保留窗口。当前 CLI 没有停止单个浏览器环境的正常退出接口，`daemon stop` 只针对控制服务，不是浏览器退出命令。
+插件不会自动启动或重试。未运行的环境先在 Manager 启动，再发起 `connect`。任务完成时用 `release` 交还控制，保留窗口。当前 CLI 没有停止单个浏览器环境的正常退出接口，`daemon stop` 只针对控制服务，不是浏览器退出命令。
 
 ### Manager 重启后重新接管
 
