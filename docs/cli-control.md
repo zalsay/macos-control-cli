@@ -69,7 +69,7 @@ AppleEvents 权限查询和业务请求均使用已核验 Manager 的系统进�
 
 ### DSH 的 SFA 转发工具
 
-Safarier 内置 DSH 可安装独立的 [SFA tool bundle](../scripts/dsh-sfa-tool/README.md)。插件只把一次调用转换成一条原生 `sfa control` 命令并透传结构化回执，不维护环境锁、缓存连接或拦截后续请求。并发、授权和会话有效性由原生 SFA 后端判断。`status`、`capabilities` 不传 UUID；`connect` 传 `profile`；其他浏览器操作显式传原生回执返回的 `connection`。`select-file` 另传 Mac 本机绝对路径组成的 `paths` 数组，要求页面文件选择器已打开。
+Safarier 内置 DSH 可安装独立的 [SFA tool bundle](../scripts/dsh-sfa-tool/README.md)。插件只把一次调用转换成一条原生 `sfa control` 命令并透传结构化回执，不维护环境锁、缓存连接或拦截后续请求。一个默认 SFA daemon 可以服务多个 Runner profile；不同 profile 的 `connect` 可以并行建立，同一 profile 的连接建立仍串行。并发、授权和会话有效性由原生 SFA 后端判断。`status`、`capabilities` 不传 UUID；`connect` 传 `profile`；其他浏览器操作显式传原生回执返回的 `connection`。`select-file` 另传 Mac 本机绝对路径组成的 `paths` 数组，要求页面文件选择器已打开。
 
 插件不会自动启动或重试。未运行的环境先在 Manager 启动，再发起 `connect`。任务完成时用 `release` 交还控制，保留窗口。当前 CLI 没有停止单个浏览器环境的正常退出接口，`daemon stop` 只针对控制服务，不是浏览器退出命令。
 

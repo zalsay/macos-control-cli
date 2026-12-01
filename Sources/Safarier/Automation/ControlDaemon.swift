@@ -111,7 +111,7 @@ final class ControlBroker {
     private let decide: (ControlDecisionConfig, Data, ControlCancellation) async throws -> Data
     private var sessions: [UUID: Session] = [:]
     private var cache: [UUID: CacheEntry] = [:]
-    private var opening = false
+    private var openingProfiles: Set<UUID> = []
     private var stopping = false
     private var stopCommitScheduled = false
     private var pendingAcknowledgements: [UUID: (Session, Bool)] = [:]
@@ -283,11 +283,16 @@ final class ControlBroker {
             return result
         }
         if case let .connect(profileID) = request.operation {
-            guard !opening else { return response(request, "SESSION_BUSY") }
-            opening = true
-            defer { opening = false }
+            // Connect admission is scoped to a profile. Different Runners can
+            // establish their sessions concurrently; the same profile remains
+            // single-owner while its open is in flight.
+            guard !openingProfiles.contains(profileID) else { return response(request, "SESSION_BUSY") }
+            openingProfiles.insert(profileID)
+            defer { openingProfiles.remove(profileID) }
             do {
-                if let replacement = try refreshOnConnect() {
+                // Keep the sender stable while another open is awaiting its
+                // reply. Only an open with no peers in flight can rebind it.
+                if openingProfiles.count == 1, let replacement = try refreshOnConnect() {
                     // Only an explicitly requested fresh connection can change
                     // recipients. An old frame or in-flight semantic operation
                     // must never use a new Manager's connection.
@@ -453,7 +458,7 @@ final class ControlBroker {
     /// Status preflight and daemonStop deliberately share the same admission
     /// predicate. Each request excludes its own still-in-flight cache entry.
     private func canStop(excluding requestID: UUID) -> Bool {
-        sessions.isEmpty && pendingAcknowledgements.isEmpty && !opening &&
+        sessions.isEmpty && pendingAcknowledgements.isEmpty && openingProfiles.isEmpty &&
             authorizationAttempt?.receipt.status != "pending" &&
             !cache.contains(where: { $0.key != requestID && $0.value.response == nil })
     }

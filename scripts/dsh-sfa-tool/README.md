@@ -21,6 +21,10 @@ the Mac (not paths on the NAS or a remote DSH client). No frame is required:
 {"operation":"select-file","connection":"31234567-89ab-cdef-0123-456789abcdef","paths":["/absolute/path/EP43.mp4"]}
 ```
 
+One default SFA daemon can serve multiple Runner profiles. Different profiles
+may connect concurrently; a second `connect` for the same profile while its
+first connection is opening is rejected by Safarier with `SESSION_BUSY`.
+
 The native reply is not proof that the site accepted the upload; use
 `observe` to verify it. The supported `sfa control` commands are:
 
