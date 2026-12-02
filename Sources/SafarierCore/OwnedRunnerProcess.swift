@@ -40,7 +40,13 @@ public final class OwnedRunnerProcess: @unchecked Sendable, CustomStringConverti
 
     /// Inspect only descriptors of this retained child; never infer ownership from connectivity.
     public func ownsListeningLoopbackTCPPort(_ port: Int) -> Bool {
-        guard (1...65535).contains(port), isRunning else { return false }
+        guard isRunning else { return false }
+        return Self.hasListeningLoopbackTCPPort(port, pid: pid) && isRunning
+    }
+
+    /// Snapshot of a caller-owned child's descriptors; the caller checks its retained process before/after.
+    package static func hasListeningLoopbackTCPPort(_ port: Int, pid: Int32) -> Bool {
+        guard (1...65535).contains(port), pid > 1 else { return false }
         // One extra slot detects a full/truncated result; reject more than 1024.
         var fds = [proc_fdinfo](repeating: proc_fdinfo(), count: 1025)
         let size = MemoryLayout<proc_fdinfo>.stride * fds.count
@@ -54,7 +60,7 @@ public final class OwnedRunnerProcess: @unchecked Sendable, CustomStringConverti
             guard result == MemoryLayout<socket_fdinfo>.size else { return false }
             if Self.matchesLoopbackListener(info, port: port) { found = true }
         }
-        return found && isRunning
+        return found
     }
     // Pure validators keep malformed kernel results conservative and independently testable.
     internal static func validFDListByteCount(_ bytes: Int, bufferSize: Int) -> Bool {

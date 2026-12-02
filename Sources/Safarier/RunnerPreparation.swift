@@ -49,10 +49,11 @@ enum RunnerPreparation {
 
         let displayState = installDisplay(profile: profile, diagnostics: diagnostics)
 
-        // 出站：独立代理直接交给 WebKit；订阅节点先起代理内核（sing-box 或 mihomo），把它的本地 SOCKS5 入站当成代理交给 WebKit。
-        // 后者在工厂看来就是"绑定了一个代理"，所以内核断了时页面加载失败，不会退回直连。
+        // 所有 WebKit 页面都显式绑定一个出站端点：独立代理直接交给 WebKit；
+        // 订阅节点和直连 Profile 都先起本地 SOCKS5 入站，避免空配置回到 macOS 系统代理。
         var effectiveProfile = profile
         var proxy = plan.proxy
+        var directBridge: SingboxProcessManager.DirectBridge?
         var outbound: [String: Any] = proxy.map { ["kind": "proxy", "name": $0.name] } ?? ["kind": "direct"]
         var outboundDescription = proxy.map { "代理「\($0.name)」（\($0.kind.rawValue) \($0.host):\($0.port)）" } ?? "直连"
 
@@ -72,10 +73,15 @@ enum RunnerPreparation {
                 "localProxy": "\(local.proxy.host):\(local.proxy.port)",
             ]
             outboundDescription = "订阅「\(bound.subscription.name)」节点「\(bound.node.name)」（经 \(engine.displayName)）"
+        } else if plan.proxy == nil {
+            let local = try RunnerMain.startDirectProxyCore(profileID: profile.id, workspace: workspace)
+            directBridge = local
+            outbound = directDetails(local)
+            outboundDescription = "直连（本地 DIRECT 桥接）"
         }
 
         return try finish(plan: plan, profile: profile, spec: spec, arguments: arguments, executionPolicy: executionPolicy,
-                          effectiveProfile: effectiveProfile, proxy: proxy, bound: bound,
+                          effectiveProfile: effectiveProfile, proxy: proxy, directBridge: directBridge, bound: bound,
                           outbound: outbound, outboundDescription: outboundDescription, diagnostics: diagnostics, displayState: displayState)
     }
 
@@ -101,7 +107,8 @@ enum RunnerPreparation {
             let privacy = CompositePrivacyAdapter([PublicAPIPrivacyAdapter(), SPIPrivacyAdapter(features: profile.spi, diagnostics: diagnostics)])
             let factory = WebViewConfigurationFactory(credentials: KeychainCredentialStore(), privacy: privacy)
             phase = "prepare.factory.before"; prepTrace(phase, started)
-            var output = try await factory.makeBoundLocal(plan: plan, effectiveProfile: outbound.profile, proxy: outbound.proxy, context: context)
+            var output = try await factory.makeBoundLocal(plan: plan, effectiveProfile: outbound.profile, proxy: outbound.proxy,
+                directBridge: outbound.directBridge.map { ($0.proxy, $0.password) }, context: context)
             if let displayState { output.report.set(displayState, for: .displayCapabilities) }
             try await context.validate(preparation: plan)
             try Task.checkCancellation()
@@ -165,27 +172,25 @@ enum RunnerPreparation {
     private struct OwnedOutbound {
         let profile: Profile
         let proxy: ProxySettings?
+        let directBridge: SingboxProcessManager.DirectBridge?
         let details: [String: Any]
         let description: String
         let resources: OwnedResources
     }
 
-    /// Shared controlled preparation; retains the exact owned subscription bridge.
+    /// Shared controlled preparation; retains the exact owned local bridge.
     private static func prepareOwnedOutbound(plan: RunnerPreparationPlan, workspace: SafarierWorkspace) async throws -> OwnedOutbound {
         var effective = plan.profile
         var proxy = plan.proxy
+        var directBridge: SingboxProcessManager.DirectBridge?
         var details: [String: Any] = proxy.map { ["kind": "proxy", "name": $0.name] } ?? ["kind": "direct"]
         var description = proxy.map { "代理「\($0.name)」（\($0.kind.rawValue) \($0.host):\($0.port)）" } ?? "直连"
         var resources = OwnedResources()
         if let bound = plan.boundNode {
             let engine = bound.node.proxyEngine
             let manager = SingboxProcessManager(engine: engine, stateDirectory: workspace.singboxDirectory, logHandle: FileHandle.standardError)
-            let identity: SingboxProcessManager.OwnedIdentity
-            do { identity = try await manager.startOwned(profileID: plan.profile.id, node: bound.node, timeoutSeconds: 10) }
-            catch {
-                await Task.detached { await manager.stopAllOwned(timeoutSeconds: 2) }.value
-                guard manager.pendingOwnedCount == 0 else { throw BackgroundError.ownedCleanupUnobserved }
-                throw error
+            let identity = try await startOwnedBridge(using: manager) {
+                try await manager.startOwned(profileID: plan.profile.id, node: bound.node, timeoutSeconds: 10)
             }
             resources = OwnedResources(manager: manager, identity: identity)
             effective.proxyID = identity.proxy.id; proxy = identity.proxy
@@ -194,8 +199,31 @@ enum RunnerPreparation {
                        "engine": engine.rawValue, "proxyCorePID": identity.pid,
                        "localProxy": "\(identity.proxy.host):\(identity.proxy.port)"]
             description = "订阅「\(bound.subscription.name)」节点「\(bound.node.name)」（经 \(engine.displayName)）"
+        } else if proxy == nil {
+            let manager = SingboxProcessManager(engine: .mihomo, stateDirectory: workspace.singboxDirectory)
+            let (identity, local) = try await startOwnedBridge(using: manager) {
+                try await manager.startOwnedDirect(profileID: plan.profile.id)
+            }
+            resources = OwnedResources(manager: manager, identity: identity)
+            directBridge = local
+            details = directDetails(local)
+            description = "直连（本地 DIRECT 桥接）"
         }
-        return OwnedOutbound(profile: effective, proxy: proxy, details: details, description: description, resources: resources)
+        return OwnedOutbound(profile: effective, proxy: proxy, directBridge: directBridge, details: details, description: description, resources: resources)
+    }
+
+    private static func startOwnedBridge<T>(using manager: SingboxProcessManager, start: () async throws -> T) async throws -> T {
+        do { return try await start() }
+        catch {
+            await Task.detached { await manager.stopAllOwned(timeoutSeconds: 2) }.value
+            guard manager.pendingOwnedCount == 0 else { throw BackgroundError.ownedCleanupUnobserved }
+            throw error
+        }
+    }
+
+    private static func directDetails(_ bridge: SingboxProcessManager.DirectBridge) -> [String: Any] {
+        ["kind": "direct", "bridge": "mihomo", "proxyCorePID": bridge.pid,
+         "localProxy": "\(bridge.proxy.host):\(bridge.proxy.port)"]
     }
 
     static func prepareBackground(profile: Profile, spec: RunnerLaunchSpec, workspace: SafarierWorkspace, arguments: [String]) async throws -> BackgroundResult {
@@ -212,7 +240,7 @@ enum RunnerPreparation {
         do {
             try Task.checkCancellation()
             let prepared = try finish(plan: plan, profile: profile, spec: spec, arguments: arguments, executionPolicy: .automationBackground,
-                                      effectiveProfile: outbound.profile, proxy: outbound.proxy, bound: plan.boundNode,
+                                      effectiveProfile: outbound.profile, proxy: outbound.proxy, directBridge: outbound.directBridge, bound: plan.boundNode,
                                       outbound: outbound.details, outboundDescription: outbound.description, diagnostics: diagnostics, displayState: displayState)
             try Task.checkCancellation()
             return BackgroundResult(prepared: prepared, resources: resources)
@@ -229,6 +257,7 @@ enum RunnerPreparation {
 
     private static func finish(plan: RunnerPreparationPlan, profile: Profile, spec: RunnerLaunchSpec, arguments: [String], executionPolicy: BrowserExecutionPolicy,
                                effectiveProfile initialProfile: Profile, proxy: ProxySettings?,
+                               directBridge: SingboxProcessManager.DirectBridge?,
                                bound: (subscription: Subscription, node: SubscriptionNode)?,
                                outbound initialOutbound: [String: Any], outboundDescription: String,
                                diagnostics: SPIDiagnostics, displayState: CapabilityState?) throws -> Result {
@@ -274,7 +303,8 @@ enum RunnerPreparation {
             SPIPrivacyAdapter(features: spiFeatures, diagnostics: diagnostics),
         ])
         let factory = WebViewConfigurationFactory(credentials: KeychainCredentialStore(), privacy: privacy)
-        var output = try factory.make(profile: effectiveProfile, proxy: proxy, executionPolicy: executionPolicy)
+        var output = try factory.make(profile: effectiveProfile, proxy: proxy,
+            directBridge: directBridge.map { ($0.proxy, $0.password) }, executionPolicy: executionPolicy)
         if let displayState { output.report.set(displayState, for: .displayCapabilities) }
         return Result(launchPlan: plan, effectiveProfile: effectiveProfile, output: output, spiFeatures: spiFeatures, diagnostics: diagnostics, outbound: outbound, outboundDescription: outboundDescription, adapter: factory.privacy.identifier)
     }

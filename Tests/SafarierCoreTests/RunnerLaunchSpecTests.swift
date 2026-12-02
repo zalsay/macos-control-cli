@@ -29,6 +29,18 @@ final class RunnerLaunchSpecTests: XCTestCase {
         XCTAssertEqual(env, ["PATH": "/usr/bin", "SAFARIER_HOME": "/tmp/h"])
     }
 
+    func testEnvironmentDropsInheritedProxyVariables() {
+        let base = [
+            "PATH": "/usr/bin", "SAFARIER_HOME": "/tmp/h", "TZ": "Asia/Shanghai",
+            "HTTP_PROXY": "fixture", "https_proxy": "fixture", "All_Proxy": "fixture", "NO_PROXY": "localhost",
+            "http_proxy": "fixture", "HTTPS_PROXY": "fixture", "all_proxy": "fixture", "no_proxy": "localhost",
+        ]
+        let spec = RunnerLaunchSpec(profileID: id, timeZoneIdentifier: "Asia/Tokyo")
+        XCTAssertEqual(spec.environment(inheriting: base), [
+            "PATH": "/usr/bin", "SAFARIER_HOME": "/tmp/h", "TZ": "Asia/Tokyo",
+        ])
+    }
+
     func testMinimalArgumentsAndInheritedTZIsDropped() throws {
         let spec = RunnerLaunchSpec(profileID: id)
         XCTAssertEqual(spec.arguments(), ["run", "--profile", id.uuidString])

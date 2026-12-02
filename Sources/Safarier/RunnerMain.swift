@@ -59,7 +59,7 @@ enum RunnerMain {
     }
     #endif
     private static var signalSources: [DispatchSourceSignal] = []
-    /// 绑定订阅节点时由这个 Runner 拉起的代理内核（sing-box 或 mihomo）。atexit 和信号处理里要用，所以不隔离到主线程。
+    /// 绑定订阅节点或直连桥接时拉起的内核。atexit 和信号处理里要用，所以不隔离到主线程。
     nonisolated(unsafe) private static var singbox: (manager: SingboxProcessManager, profileID: UUID)?
 
     static func start(arguments: [String]) -> Never {
@@ -282,6 +282,15 @@ enum RunnerMain {
         var cArguments = argv.map { strdup($0) } + [nil]
         execv(executable, &cArguments)
         fail("重新启动 Runner 失败（errno \(errno)）")
+    }
+
+    /// 起一个只含 DIRECT 出站的本地 Mihomo SOCKS5 桥接。
+    static func startDirectProxyCore(profileID: UUID, workspace: SafarierWorkspace) throws -> SingboxProcessManager.DirectBridge {
+        let manager = SingboxProcessManager(engine: .mihomo, stateDirectory: workspace.singboxDirectory, logHandle: FileHandle.standardError)
+        let bridge = try manager.startDirect(profileID: profileID)
+        singbox = (manager, profileID)
+        FileHandle.standardError.write(Data("[direct] mihomo pid \(bridge.pid) → 127.0.0.1:\(bridge.proxy.port)\n".utf8))
+        return bridge
     }
 
     /// 起节点对应的代理内核（sing-box 或 mihomo）并等它的本地端口可用。stdout/stderr 进 Runner 自己的日志（不记访问的域名）。

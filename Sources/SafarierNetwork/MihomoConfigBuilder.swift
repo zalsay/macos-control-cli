@@ -13,6 +13,7 @@ public enum MihomoConfigError: Error, Equatable {
 /// 配置里有节点凭据，写出时只给当前用户读写。
 public enum MihomoConfigBuilder {
     public static let proxyGroupName = "safarier"
+    static let directUsername = "safarier"
 
     public static func makeConfiguration(inboundPort: Int, node: SubscriptionNode) throws -> JSONValue {
         guard (1...65535).contains(inboundPort) else { throw MihomoConfigError.invalidInboundPort(inboundPort) }
@@ -20,7 +21,29 @@ public enum MihomoConfigBuilder {
             throw MihomoConfigError.invalidNode(error)
         }
         guard let proxies = node.mihomoProxies else { throw MihomoConfigError.notAMihomoNode }
-        return .object([
+        var config = loopbackConfiguration(inboundPort: inboundPort)
+        config["proxies"] = .array(proxies)
+        config["proxy-groups"] = .array([.object([
+            "name": .string(proxyGroupName),
+            "type": .string("select"),
+            "proxies": .array([.string(node.name)]),
+        ])])
+        config["rules"] = .array([.string("MATCH,\(proxyGroupName)")])
+        return .object(config)
+    }
+
+    /// No upstreams, rule providers, API, DNS listener, or TUN; accept only this Runner's credential.
+    static func makeDirectConfiguration(inboundPort: Int, password: String) throws -> JSONValue {
+        guard (1...65535).contains(inboundPort) else { throw MihomoConfigError.invalidInboundPort(inboundPort) }
+        var config = loopbackConfiguration(inboundPort: inboundPort)
+        config["authentication"] = .array([.string("\(directUsername):\(password)")])
+        config["rules"] = .array([.string("MATCH,DIRECT")])
+        config["log-level"] = .string("silent")
+        return .object(config)
+    }
+
+    private static func loopbackConfiguration(inboundPort: Int) -> [String: JSONValue] {
+        [
             "socks-port": .int(inboundPort),
             "bind-address": .string(SingboxConfigBuilder.defaultInboundAddress),
             "allow-lan": .bool(false),
@@ -31,20 +54,17 @@ public enum MihomoConfigBuilder {
             "ipv6": .bool(true),
             "find-process-mode": .string("off"),
             "profile": .object(["store-selected": .bool(false), "store-fake-ip": .bool(false)]),
-            "proxies": .array(proxies),
-            "proxy-groups": .array([.object([
-                "name": .string(proxyGroupName),
-                "type": .string("select"),
-                "proxies": .array([.string(node.name)]),
-            ])]),
-            "rules": .array([.string("MATCH,\(proxyGroupName)")]),
-        ])
+        ]
     }
 
     /// 写进 mihomo 的配置文件（JSON 是 YAML 的子集，mihomo 直接接受）。
     public static func build(inboundPort: Int, node: SubscriptionNode) throws -> Data {
+        try encode(makeConfiguration(inboundPort: inboundPort, node: node))
+    }
+
+    static func encode(_ configuration: JSONValue) throws -> Data {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
-        return try encoder.encode(makeConfiguration(inboundPort: inboundPort, node: node))
+        return try encoder.encode(configuration)
     }
 }

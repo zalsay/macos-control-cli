@@ -66,8 +66,9 @@ public struct RunnerLaunchSpec: Equatable, Sendable {
     }
 
     public func environment(inheriting base: [String: String]) -> [String: String] {
-        // 父进程残留的跟随代理结果（SAFARIER_GEO_*）不能带进新的 Runner，否则会被当成「已经解析过」直接沿用。
-        var env = base.filter { !$0.key.hasPrefix("SAFARIER_GEO_") }
+        // 不继承上一次的跟随代理结果，也不让 Shell 环境覆盖 Profile 的出站策略。
+        let proxyKeys: Set<String> = ["http_proxy", "https_proxy", "all_proxy", "no_proxy"]
+        var env = base.filter { !$0.key.hasPrefix("SAFARIER_GEO_") && !proxyKeys.contains($0.key.lowercased()) }
         if let timeZoneIdentifier {
             env["TZ"] = timeZoneIdentifier
         } else {

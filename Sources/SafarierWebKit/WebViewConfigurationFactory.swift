@@ -28,6 +28,7 @@ private func factoryError(_ error: Error) -> String {
 public enum WebViewConfigurationError: Error, Equatable {
     case proxyNotFound(UUID)
     case proxyMismatch(expected: UUID, got: UUID)
+    case invalidDirectBridge
 }
 
 /// 把一个 profile 组装成 WKWebViewConfiguration，并如实记录每项能力的落实情况。
@@ -116,7 +117,7 @@ public struct WebViewConfigurationFactory {
     #if SAFARIER_BOUND_LOCAL_CANDIDATE
     /// Local candidate only: Core's sealed context, not a caller-provided flag,
     /// authorizes a configuration for the bound profile. This never admits general pages.
-    public func makeBoundLocal(plan: RunnerPreparationPlan, effectiveProfile: Profile, proxy: ProxySettings?, context: RunnerBinderContext) async throws -> Output {
+    public func makeBoundLocal(plan: RunnerPreparationPlan, effectiveProfile: Profile, proxy: ProxySettings?, directBridge: (proxy: ProxySettings, password: String)? = nil, context: RunnerBinderContext) async throws -> Output {
         let started = DispatchTime.now().uptimeNanoseconds
         var phase = "factory.validate.before"
         do {
@@ -128,14 +129,17 @@ public struct WebViewConfigurationFactory {
             var expected = plan.profile
             if plan.boundNode != nil { expected.proxyID = proxy?.id }
             guard expected == effectiveProfile,
-                  (plan.boundNode != nil ? proxy != nil : proxy == plan.proxy) else { throw AutomationError(code: .profileNotAllowed) }
+                  (plan.boundNode != nil ? proxy != nil : proxy == plan.proxy),
+                  directBridge == nil || (plan.boundNode == nil && plan.proxy == nil) else {
+                throw AutomationError(code: .profileNotAllowed)
+            }
             _ = try context.localFixtureURL()
             try context.checkLive()
             phase = "factory.configuration.before"; factoryTrace(phase, started)
             let isMainThread = pthread_main_np() != 0
             factoryTrace("factory.configuration.is_main_thread", started, isMainThread ? "true" : "false")
             guard isMainThread else { throw AutomationError(code: .uiPolicyUnavailable) }
-            var output = try buildConfiguration(profile: effectiveProfile, proxy: proxy,
+            var output = try buildConfiguration(profile: effectiveProfile, proxy: proxy, directBridge: directBridge,
                 processLanguages: UserDefaults.standard.stringArray(forKey: "AppleLanguages") ?? [],
                 executionPolicy: .automationBackground)
             // Keep background media admission stricter than interactive windows.
@@ -153,14 +157,15 @@ public struct WebViewConfigurationFactory {
     public func make(
         profile: Profile,
         proxy: ProxySettings?,
+        directBridge: (proxy: ProxySettings, password: String)? = nil,
         processLanguages: [String] = UserDefaults.standard.stringArray(forKey: "AppleLanguages") ?? [],
         executionPolicy: BrowserExecutionPolicy = .interactive
     ) throws -> Output {
         try Self.requireExecutionPolicy(executionPolicy)
-        return try buildConfiguration(profile: profile, proxy: proxy, processLanguages: processLanguages, executionPolicy: executionPolicy)
+        return try buildConfiguration(profile: profile, proxy: proxy, directBridge: directBridge, processLanguages: processLanguages, executionPolicy: executionPolicy)
     }
 
-    private func buildConfiguration(profile: Profile, proxy: ProxySettings?, processLanguages: [String], executionPolicy: BrowserExecutionPolicy) throws -> Output {
+    private func buildConfiguration(profile: Profile, proxy: ProxySettings?, directBridge: (proxy: ProxySettings, password: String)?, processLanguages: [String], executionPolicy: BrowserExecutionPolicy) throws -> Output {
         var report = PrivacyCapabilityReport()
         let configuration = WKWebViewConfiguration()
 
@@ -172,7 +177,17 @@ public struct WebViewConfigurationFactory {
             report.set(.active("WKWebsiteDataStore.nonPersistent()，窗口关闭即销毁"), for: .dataIsolation)
         }
 
-        if let proxyID = profile.proxyID {
+        if let directBridge {
+            guard profile.proxyID == nil, profile.subscriptionID == nil, proxy == nil,
+                  directBridge.proxy.kind == .socks5, directBridge.proxy.host == "127.0.0.1",
+                  directBridge.proxy.username?.isEmpty == false, !directBridge.password.isEmpty else {
+                throw WebViewConfigurationError.invalidDirectBridge
+            }
+            var configuration = try ProxyConfigurationBuilder.makeConfiguration(for: directBridge.proxy, password: directBridge.password)
+            configuration.allowFailover = false
+            store.proxyConfigurations = [configuration]
+            report.set(.active("直连（本地 DIRECT 桥接）"), for: .proxy)
+        } else if let proxyID = profile.proxyID {
             guard let proxy else { throw WebViewConfigurationError.proxyNotFound(proxyID) }
             guard proxy.id == proxyID else { throw WebViewConfigurationError.proxyMismatch(expected: proxyID, got: proxy.id) }
             let password = try Self.proxyPassword(for: proxy, credentials: credentials, executionPolicy: executionPolicy)

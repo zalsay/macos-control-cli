@@ -31,6 +31,33 @@ final class WebViewConfigurationFactoryTests: XCTestCase {
     }
 
     @MainActor
+    func testDirectBridgeIsTheOnlyWebKitProxyAndDisallowsFallback() throws {
+        let profile = Profile(name: "direct", mode: .ephemeral)
+        let loopback = ProxySettings(name: "bridge", kind: .socks5, host: "127.0.0.1", port: 20001, username: "fixture")
+        let output = try makeFactory().make(profile: profile, proxy: nil, directBridge: (loopback, "fixture"))
+        let configurations = output.configuration.websiteDataStore.proxyConfigurations
+        XCTAssertEqual(configurations.count, 1)
+        XCTAssertFalse(try XCTUnwrap(configurations.first).allowFailover)
+        guard case .active = output.report[.proxy] else { return XCTFail("direct bridge was not reported as active") }
+    }
+
+    @MainActor
+    func testDirectBridgeCannotOverrideAConfiguredProxyOrUseARemoteEndpoint() {
+        let profile = Profile(name: "direct", mode: .ephemeral)
+        let proxy = ProxySettings(name: "explicit", kind: .socks5, host: "proxy.invalid", port: 1080, username: "fixture")
+        let loopback = ProxySettings(name: "bridge", kind: .socks5, host: "127.0.0.1", port: 20001, username: "fixture")
+        let factory = makeFactory()
+        XCTAssertThrowsError(try factory.make(profile: profile, proxy: nil, directBridge: (proxy, "fixture"))) {
+            XCTAssertEqual($0 as? WebViewConfigurationError, .invalidDirectBridge)
+        }
+        var explicit = profile
+        explicit.proxyID = proxy.id
+        XCTAssertThrowsError(try factory.make(profile: explicit, proxy: proxy, directBridge: (loopback, "fixture"))) {
+            XCTAssertEqual($0 as? WebViewConfigurationError, .invalidDirectBridge)
+        }
+    }
+
+    @MainActor
     func testLanguagesNotPassedToProcessAreUnavailable() throws {
         let profile = Profile(name: "p", mode: .ephemeral, languages: ["ja-JP"])
         let report = try makeFactory().make(profile: profile, proxy: nil, processLanguages: ["en-US"]).report

@@ -1,4 +1,5 @@
 import XCTest
+import Darwin
 import SafarierCore
 @testable import SafarierNetwork
 
@@ -46,6 +47,73 @@ final class MihomoProcessTests: XCTestCase {
         let exit = try await manager.stopOwned(identity)
         XCTAssertNotNil(exit, "mihomo should be observed exiting after the stop request")
         XCTAssertEqual(manager.pendingOwnedCount, 0)
+    }
+
+    func testDirectBridgeRequiresAuthenticationAndStopsWithItsRunner() throws {
+        let root = try temporaryRoot()
+        let manager = SingboxProcessManager(engine: .mihomo, executableURL: try mihomoBinary(), stateDirectory: root)
+        let id = UUID()
+        let bridge = try manager.startDirect(profileID: id)
+        defer { if manager.isRunning(profileID: id) { try? manager.stop(profileID: id) } }
+        XCTAssertEqual(bridge.proxy.host, "127.0.0.1")
+        XCTAssertEqual(bridge.proxy.kind, ProxyKind.socks5)
+        try assertRequiresSOCKSAuthentication(port: bridge.proxy.port)
+        try manager.stop(profileID: id)
+        XCTAssertFalse(manager.isRunning(profileID: id))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: manager.pidFileURL(for: id).path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: manager.configurationFileURL(for: id).path))
+    }
+
+    func testDirectBridgeEarlyExitDoesNotLeaveStateOrReportReady() throws {
+        let root = try temporaryRoot()
+        let id = UUID()
+        let manager = SingboxProcessManager(engine: .mihomo, executableURL: URL(fileURLWithPath: "/usr/bin/false"), stateDirectory: root)
+        XCTAssertThrowsError(try manager.startDirect(profileID: id)) {
+            XCTAssertEqual($0 as? SingboxProcessError, .exitedEarly(status: 1))
+        }
+        XCTAssertFalse(manager.isRunning(profileID: id))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: manager.pidFileURL(for: id).path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: manager.configurationFileURL(for: id).path))
+    }
+
+    func testOwnedDirectBridgeRequiresAuthenticationAndHasObservedExit() async throws {
+        let root = try temporaryRoot()
+        let manager = SingboxProcessManager(engine: .mihomo, executableURL: try mihomoBinary(), stateDirectory: root)
+        let id = UUID()
+        let (identity, bridge) = try await manager.startOwnedDirect(profileID: id)
+        let check = Result { try assertRequiresSOCKSAuthentication(port: bridge.proxy.port) }
+        let exit = try await manager.stopOwned(identity)
+        try check.get()
+        XCTAssertNotNil(exit)
+        XCTAssertEqual(manager.pendingOwnedCount, 0)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: manager.configurationFileURL(for: id).path))
+    }
+
+    private func assertRequiresSOCKSAuthentication(port: Int) throws {
+        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        guard fd >= 0 else { return XCTFail("failed to create test socket") }
+        defer { Darwin.close(fd) }
+        var timeout = timeval(tv_sec: 2, tv_usec: 0)
+        guard setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size)) == 0,
+              fcntl(fd, F_SETNOSIGPIPE, 1) == 0 else { return XCTFail("failed to configure test socket") }
+        var address = sockaddr_in()
+        address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_port = UInt16(port).bigEndian
+        address.sin_addr.s_addr = in_addr_t(0x7f000001).bigEndian
+        let result = withUnsafePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
+        }
+        guard result == 0 else { return XCTFail("bridge did not accept a loopback connection") }
+        let greeting: [UInt8] = [5, 2, 0, 2] // Offer no-auth and username/password.
+        XCTAssertEqual(Darwin.write(fd, greeting, greeting.count), greeting.count)
+        var reply = [UInt8](repeating: 0, count: 2)
+        XCTAssertEqual(recv(fd, &reply, reply.count, MSG_WAITALL), 2)
+        XCTAssertEqual(reply, [5, 2])
+        let wrongCredential: [UInt8] = [1, 1, 65, 1, 65]
+        XCTAssertEqual(Darwin.write(fd, wrongCredential, wrongCredential.count), wrongCredential.count)
+        XCTAssertEqual(recv(fd, &reply, reply.count, MSG_WAITALL), 2)
+        XCTAssertNotEqual(reply[1], 0)
     }
 
     /// 同一个 profile 的两次启动不能并存（端口和进程都只能有一份）。

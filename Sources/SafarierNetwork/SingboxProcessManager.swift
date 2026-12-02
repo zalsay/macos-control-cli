@@ -9,6 +9,7 @@ public enum SingboxProcessError: Error, Equatable {
     /// 自带的代理内核带着下载来的隔离标记，而且去不掉（见 `clearQuarantine`）。
     case quarantined(URL)
     case noFreePort
+    case directRequiresMihomo
     case invalidOwnedTimeout
     case ownedConfigurationTooLarge
     case ownedPipeFailure(Int32)
@@ -25,7 +26,7 @@ extension SingboxProcessError: CustomStringConvertible {
         case .executableNotFound(let url):
             // 按文件名判断是哪个内核，只为了给出正确的安装命令和环境变量名；找不到时用通用说法。
             let engine = ProxyCoreEngine.matching(executableURL: url) ?? .singbox
-            return "找不到 \(engine.displayName)（\(url.path)），订阅节点要靠它连出去。Safarier.app 里自带一份；"
+            return "找不到 \(engine.displayName)（\(url.path)），这个环境需要它才能连出去。Safarier.app 里自带一份；"
                 + "单独用命令行版时请 brew install \(engine.displayName)，或用环境变量 \(engine.environmentVariable) 指定路径。"
         case .quarantined(let url):
             return "macOS 拦下了自带的代理内核：\(url.path) 带着下载来的隔离标记，而且所在位置是只读的"
@@ -34,6 +35,7 @@ extension SingboxProcessError: CustomStringConvertible {
         case .invalidOwnedTimeout: return "无效的 owned 超时。"
         case .ownedConfigurationTooLarge: return "配置超过 1 MiB。"
         case .ownedPipeFailure(let code): return "配置管道写入失败 (\(code))。"
+        case .directRequiresMihomo: return "直连桥接需要 mihomo。"
         case .noFreePort: return "127.0.0.1 上没有空闲端口给代理内核。"
         case .exitedEarly(let status): return "代理内核启动后马上退出了（退出码 \(status)），多半是节点参数有问题，详情见日志。"
         case .startTimeout(let port): return "代理内核没有在规定时间内监听 127.0.0.1:\(port)。"
@@ -88,6 +90,30 @@ public final class SingboxProcessManager: @unchecked Sendable {
         public var description: String { "OwnedIdentity(redacted)" }
     }
 
+
+    package struct DirectBridge: Sendable, CustomStringConvertible, CustomDebugStringConvertible {
+        package let proxy: ProxySettings
+        package let password: String
+        package let pid: Int32
+        package var description: String { "DirectBridge(redacted)" }
+        package var debugDescription: String { description }
+    }
+
+    private enum Route {
+        case node(SubscriptionNode)
+        case direct(password: String)
+
+        var requiresOwnedListener: Bool {
+            if case .direct = self { return true }
+            return false
+        }
+
+        func proxy(engine: ProxyCoreEngine, port: Int) -> ProxySettings {
+            ProxySettings(name: engine.displayName, kind: .socks5,
+                          host: SingboxConfigBuilder.defaultInboundAddress, port: port,
+                          username: requiresOwnedListener ? MihomoConfigBuilder.directUsername : nil)
+        }
+    }
 
     public init(
         engine: ProxyCoreEngine = .singbox,
@@ -217,7 +243,14 @@ public final class SingboxProcessManager: @unchecked Sendable {
     }
 
     /// 当前内核的配置文件内容（sing-box 的 JSON 或 mihomo 的配置）。
-    private func configurationData(node: SubscriptionNode, port: Int) throws -> Data {
+    private func configurationData(route: Route, port: Int) throws -> Data {
+        let node: SubscriptionNode
+        switch route {
+        case .node(let value): node = value
+        case .direct(let password):
+            guard engine == .mihomo else { throw SingboxProcessError.directRequiresMihomo }
+            return try MihomoConfigBuilder.encode(MihomoConfigBuilder.makeDirectConfiguration(inboundPort: port, password: password))
+        }
         switch engine {
         case .singbox:
             return try SingboxConfigBuilder.makeConfiguration(inboundPort: port, node: node, logLevel: logLevel).encoded()
@@ -247,6 +280,25 @@ public final class SingboxProcessManager: @unchecked Sendable {
     /// 写配置、起 sing-box，立即返回 pid；要等本地端口可用请接着调 `waitUntilReady`。
     @discardableResult
     public func start(profileID: UUID, node: SubscriptionNode) throws -> Int32 {
+        try start(profileID: profileID, route: .node(node))
+    }
+
+    /// Start an authenticated loopback bridge and return only after its own socket is listening.
+    package func startDirect(profileID: UUID) throws -> DirectBridge {
+        guard engine == .mihomo else { throw SingboxProcessError.directRequiresMihomo }
+        let password = UUID().uuidString
+        let route = Route.direct(password: password)
+        let pid = try start(profileID: profileID, route: route)
+        do {
+            let port = try waitUntilReady(profileID: profileID, timeout: 10, requireOwnedListener: true)
+            return DirectBridge(proxy: route.proxy(engine: engine, port: port), password: password, pid: pid)
+        } catch {
+            try? stop(profileID: profileID)
+            throw error
+        }
+    }
+
+    private func start(profileID: UUID, route: Route) throws -> Int32 {
         lock.lock()
         pruneObservedOwnedLocked()
         if owned[profileID] != nil || legacyStarting.contains(profileID) || processes[profileID]?.isRunning == true {
@@ -263,7 +315,7 @@ public final class SingboxProcessManager: @unchecked Sendable {
         // 同一个 profile 上次没清理掉的内核（Runner 崩溃、被 SIGKILL）先结束，让出端口。
         Self.reapOrphan(profileID: profileID, in: stateDirectory)
 
-        let data = try configurationData(node: node, port: port(for: profileID))
+        let data = try configurationData(route: route, port: port(for: profileID))
         let configURL = configurationFileURL(for: profileID)
         try FileManager.default.createDirectory(at: stateDirectory, withIntermediateDirectories: true)
         try Self.writePrivate(data, to: configURL)
@@ -271,6 +323,9 @@ public final class SingboxProcessManager: @unchecked Sendable {
         let process = Process()
         process.executableURL = executableURL
         process.arguments = runArguments(configurationPath: configURL.path)
+        if route.requiresOwnedListener {
+            process.environment = ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL": "C"]
+        }
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = logHandle ?? FileHandle.nullDevice
         process.standardError = logHandle ?? FileHandle.nullDevice
@@ -290,6 +345,10 @@ public final class SingboxProcessManager: @unchecked Sendable {
     /// 等到本地 SOCKS5 端口能连上，返回端口。sing-box 先退出就抛 `exitedEarly`。
     @discardableResult
     public func waitUntilReady(profileID: UUID, timeout: TimeInterval = 10) throws -> Int {
+        try waitUntilReady(profileID: profileID, timeout: timeout, requireOwnedListener: false)
+    }
+
+    private func waitUntilReady(profileID: UUID, timeout: TimeInterval, requireOwnedListener: Bool) throws -> Int {
         lock.lock()
         let process = processes[profileID]
         let port = ports[profileID]
@@ -301,7 +360,9 @@ public final class SingboxProcessManager: @unchecked Sendable {
                 process.waitUntilExit()
                 throw SingboxProcessError.exitedEarly(status: process.terminationStatus)
             }
-            if Self.isAcceptingConnections(port) { return port }
+            if requireOwnedListener {
+                if OwnedRunnerProcess.hasListeningLoopbackTCPPort(port, pid: process.processIdentifier), process.isRunning { return port }
+            } else if Self.isAcceptingConnections(port) { return port }
             usleep(50_000)
         }
         throw SingboxProcessError.startTimeout(port: port)
@@ -472,6 +533,17 @@ public final class SingboxProcessManager: @unchecked Sendable {
         }
     }
     public func startOwned(profileID: UUID, node: SubscriptionNode, timeoutSeconds: Double = 10) async throws -> OwnedIdentity {
+        try await startOwned(profileID: profileID, route: .node(node), timeoutSeconds: timeoutSeconds)
+    }
+
+    package func startOwnedDirect(profileID: UUID, timeoutSeconds: Double = 10) async throws -> (OwnedIdentity, DirectBridge) {
+        guard engine == .mihomo else { throw SingboxProcessError.directRequiresMihomo }
+        let password = UUID().uuidString
+        let identity = try await startOwned(profileID: profileID, route: .direct(password: password), timeoutSeconds: timeoutSeconds)
+        return (identity, DirectBridge(proxy: identity.proxy, password: password, pid: identity.pid))
+    }
+
+    private func startOwned(profileID: UUID, route: Route, timeoutSeconds: Double) async throws -> OwnedIdentity {
         let deadline = try Self.ownedDeadline(timeoutSeconds)
         let slot = try reserveOwned(profileID)
         var child: OwnedRunnerProcess?
@@ -482,7 +554,7 @@ public final class SingboxProcessManager: @unchecked Sendable {
             if quarantineResult >= 0 || errno != ENOATTR { throw SingboxProcessError.quarantined(executableURL) }
             try checkOwnedStart(slot, deadline: deadline)
             let port = try port(for: profileID)
-            let data = try configurationData(node: node, port: port)
+            let data = try configurationData(route: route, port: port)
             guard data.count <= 1_048_576 else { throw SingboxProcessError.ownedConfigurationTooLarge }
             try checkOwnedStart(slot, deadline: deadline, port: port)
             var fds: [Int32] = [-1, -1]
@@ -499,7 +571,7 @@ public final class SingboxProcessManager: @unchecked Sendable {
             let process = try FoundationProcessSpawner().spawnOwned(executableURL: executableURL, arguments: runArguments(configurationPath: standardInputPath), environment: ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL": "C"], standardInput: readHandle, standardOutput: .nullDevice, standardError: .nullDevice)
             child = process
             ownedAfterSpawn?()
-            let identity = OwnedIdentity(profileID: profileID, ownershipID: process.ownershipID, pid: process.pid, proxy: ProxySettings(name: engine.displayName, kind: .socks5, host: "127.0.0.1", port: port))
+            let identity = OwnedIdentity(profileID: profileID, ownershipID: process.ownershipID, pid: process.pid, proxy: route.proxy(engine: engine, port: port))
             registerOwned(slot: slot, process: process, identity: identity)
             try checkOwnedStart(slot, deadline: deadline, port: port)
             try readHandle.close()

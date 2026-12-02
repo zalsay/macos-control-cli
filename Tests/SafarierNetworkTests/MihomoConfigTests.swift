@@ -23,6 +23,19 @@ final class MihomoConfigTests: XCTestCase {
         }
     }
 
+    func testDirectBridgeUsesAuthenticatedLoopbackAndDirectOnly() throws {
+        let config = try MihomoConfigBuilder.makeDirectConfiguration(inboundPort: 20123, password: "fixture")
+        XCTAssertEqual(config["socks-port"], .int(20123))
+        XCTAssertEqual(config["bind-address"], .string("127.0.0.1"))
+        XCTAssertEqual(config["allow-lan"], .bool(false))
+        XCTAssertEqual(config["authentication"], .array([.string("safarier:fixture")]))
+        XCTAssertEqual(config["rules"], .array([.string("MATCH,DIRECT")]))
+        for key in ["proxies", "proxy-groups", "proxy-providers", "external-controller", "mixed-port", "port", "dns", "tun"] {
+            XCTAssertNil(config[key], "unexpected upstream or listener: \(key)")
+        }
+        XCTAssertThrowsError(try MihomoConfigBuilder.makeDirectConfiguration(inboundPort: 0, password: "fixture"))
+    }
+
     /// 配置里的代理条目就是订阅原样保留的内容：指纹、XUDP、TLS、链式上游都在。
     func testChainedEntriesKeepFingerprintXudpTLSAndDialerProxy() throws {
         let config = try MihomoConfigBuilder.makeConfiguration(inboundPort: 20123, node: chainedNode())
