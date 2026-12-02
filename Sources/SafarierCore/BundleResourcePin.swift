@@ -1,3 +1,5 @@
+// Only the non-production fixtures require an in-process bundle inventory.
+#if !SAFARIER_INTERNAL_TEST_APP
 import Foundation
 import Darwin
 import BinderIdentity
@@ -8,11 +10,7 @@ import BundleInventory
 enum OfflineBundleContract {
     case localCandidate, localCandidateRunner
     var bid: String {
-        #if SAFARIER_INTERNAL_TEST_APP && SAFARIER_BOUND_LOCAL_CANDIDATE
-        return self == .localCandidate ? "sh.safarier.app" : "sh.safarier.browser"
-        #else
-        return self == .localCandidate ? "sh.safarier.boundcandidate" : "sh.safarier.boundcandidate.runner"
-        #endif
+        self == .localCandidate ? "sh.safarier.boundcandidate" : "sh.safarier.boundcandidate.runner"
     }
     var leaf: String { self == .localCandidate ? BoundBundleRoles.mainExecutableLeaf : BoundBundleRoles.runnerExecutableLeaf }
     private static let fixtureHash = "45f599bd8d943192d3f93045559a825b8922f5b2df8106393fc896394355edc1"
@@ -23,9 +21,6 @@ enum OfflineBundleContract {
             ("Contents/Resources",true,nil), ("Contents/Resources/control-fixture.html",false,fixtureHash),
             ("Contents/_CodeSignature",true,nil), ("Contents/_CodeSignature/CodeResources",false,nil)
         ]
-        #if SAFARIER_INTERNAL_TEST_APP && SAFARIER_BOUND_LOCAL_CANDIDATE
-        entries.append(("Contents/Resources/AppIcon.icns",false,"ae937f29c597080775e53a52c8337aa5e0dc1d268a8b26ad25ec193c2e7d374c"))
-        #endif
         #if SAFARIER_WHEEL_OBSERVER_PROBE
         let pins = try BoundWheelObserverArtifactPin.required()
         let bundle = BoundWheelObserverArtifactPin.relativeBundle
@@ -37,7 +32,7 @@ enum OfflineBundleContract {
     fileprivate func namespace() throws -> [(String, Bool, String?)] {
         let runner = try Self.runnerNamespace()
         if self == .localCandidateRunner { return runner }
-        var base: [(String, Bool, String?)] = [
+        let base: [(String, Bool, String?)] = [
             ("Contents",true,nil), ("Contents/Info.plist",false,nil),
             ("Contents/MacOS",true,nil), (BoundBundleRoles.mainExecutableRelative,false,nil),
             ("Contents/Resources",true,nil),
@@ -46,11 +41,6 @@ enum OfflineBundleContract {
             ("Contents/_CodeSignature",true,nil), ("Contents/_CodeSignature/CodeResources",false,nil),
             ("Contents/Helpers",true,nil), (BoundBundleRoles.runnerBundleRelative,true,nil)
         ]
-        #if SAFARIER_INTERNAL_TEST_APP && SAFARIER_BOUND_LOCAL_CANDIDATE
-        base.append(("Contents/Resources/AppIcon.icns",false,"ae937f29c597080775e53a52c8337aa5e0dc1d268a8b26ad25ec193c2e7d374c"))
-        // Version/platform are checked at packaging; the signed bundle seals the shipped helper.
-        base.append(("Contents/Helpers/mihomo",false,nil))
-        #endif
         return base + runner.map { (BoundBundleRoles.runnerBundleRelative + "/" + $0.0, $0.1, $0.2) }
     }
 }
@@ -153,3 +143,4 @@ final class BundleResourcePin {
         try Self.checked(deadline) { d in contract.bid.withCString { bid in contract.leaf.withCString { leaf in bb_revalidate(handle, bid, leaf, d) } } }
     }
 }
+#endif

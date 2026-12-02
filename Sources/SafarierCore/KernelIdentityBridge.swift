@@ -78,7 +78,9 @@ final class KernelIdentityBridge {
     let role: BoundBundleRole
     let mainExecutablePath: String
     let runnerExecutablePath: String
+    #if !SAFARIER_INTERNAL_TEST_APP
     private let bundle: BundleResourcePin
+    #endif
     private let selfExpected: BIProcess
     let executablePath: String
     private var selfBaseline: BIEvidence
@@ -143,6 +145,8 @@ final class KernelIdentityBridge {
         try Self.checked(deadline, .selfCapture) { bi_capture_self_diagnostic(&ownPin,$0,&initial,$1) }
         stage = .selfMatch
         guard bi_match(&ownPin,&me,&initial) != 0 else { throw IdentityBridgeError.rejected }
+        #if !SAFARIER_INTERNAL_TEST_APP
+        // The isolated fixture/observer variants still verify their pinned resources.
         stage = .mainBundle
         let bundle = try BundleResourcePin.capture(root: roles.outerRoot, contract: .localCandidate, deadline: deadline)
         // Independently validate the helper's own fixed Info, identity and exact namespace.
@@ -152,15 +156,20 @@ final class KernelIdentityBridge {
         stage = .mainRevalidate
         try bundle.revalidate(deadline: deadline)
         withExtendedLifetime(runnerBundle) {}
+        #endif
         var post = BIEvidence()
         stage = .selfRecapture
         try Self.checked(deadline, .selfCapture) { bi_capture_self_diagnostic(&ownPin,$0,&post,$1) }
         stage = .selfRematch
         guard bi_match(&ownPin,&me,&post) != 0, bi_evidence_same(&initial,&post) != 0 else { throw IdentityBridgeError.rejected }
+        #if SAFARIER_INTERNAL_TEST_APP
+        fputs("phase=process-self verified=true executablePathMatched=true\n", stderr)
+        #else
         fputs("phase=bundle-self verified=true executablePathMatched=true bundleValidated=true\n",stderr)
+        self.bundle = bundle
+        #endif
         self.selfPin = ownPin; self.peerPin = roles.role == .main ? runnerPin : mainPin
         self.role = roles.role; self.mainExecutablePath = roles.mainExecutablePath; self.runnerExecutablePath = roles.runnerExecutablePath
-        self.bundle = bundle
         self.selfExpected = me; self.selfBaseline = initial; self.executablePath = executable
         completed = true
         #endif
@@ -172,9 +181,11 @@ final class KernelIdentityBridge {
         guard bi_match(&selfPin,&expected,&observation) != 0,
               bi_evidence_same(&selfBaseline,&observation) != 0 else { throw IdentityBridgeError.rejected }
     }
+    #if !SAFARIER_INTERNAL_TEST_APP
     func checkResources(deadline: FrameDeadline) throws {
         try bundle.revalidate(deadline: deadline)
     }
+    #endif
     func ownedChildMetadata(_ owner: OwnedRunnerProcess, deadline: FrameDeadline) throws -> BIProcess {
         guard role == .main, owner.isRunning else { throw IdentityBridgeError.rejected }
         var result = BIProcess()

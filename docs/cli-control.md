@@ -176,7 +176,9 @@ ctl daemon stop
 
 release 成功应含 `controlReleased`：`inputReleased`、`artifactsCleaned`、`browserRetained`、`manualInteractionEnabled` 四项均 true，并记录真实 target。保留原始回执；daemon 退出或 socket 消失不能代替这四项证明。
 
-已注册连接完成首次握手后，请求和回执不再重复扫描包资源、复核进程身份及读取绑定配置。普通命令的 Agent 开关由 Manager 检查，Runner 不再重复读取授权；release 不读取业务授权或配置。首次握手校验、连接失效/取消、请求关联与实际执行对象检查仍保留。
+正式版 SFA 的首次绑定、新建会话和重连不再扫描整包文件、对比整包哈希或验证资源签名封印；整包验签仍在打包和安装时进行。握手仍核对 Manager 和 Runner 的可执行文件签名与实际通信进程身份，并检查 Profile 绑定和授权。安装后非可执行资源的变化不再由 SFA 运行时的整包检查发现。
+
+已注册连接完成首次握手后，请求和回执不再重复复核进程身份及读取绑定配置。普通命令的 Agent 开关由 Manager 检查，Runner 不再重复读取授权；release 不读取业务授权或配置。连接失效/取消、请求关联与实际执行对象检查仍保留。
 
 已注册浏览器的 release 使用组合预算：等待已接收输入最多 10 秒、prepare 和 commit 各最多 10 秒、最终通道排空最多 4 秒，总预算 34 秒。Runner 的两阶段握手总期限为 20 秒，每个动作仍单独限时 10 秒。AppleEvent 接收端使用同一总预算，发送端另留 10 秒传输余量。这些期限限定执行和通信，不判断页面效果；任何阶段缺少真实确认仍返回失败。
 正常确认结束后可人工接续，也可对同一 profile 新 connect 开始新的控制连接；不要重复 launch。旧 connection 不再使用，需要同窗口验收时比较新旧 target。

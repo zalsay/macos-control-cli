@@ -300,7 +300,8 @@ def build_inputs(attempt, variant, configuration):
         '-Xswiftc', '-D', '-Xswiftc', 'SAFARIER_BOUND_LOCAL_CANDIDATE',
         '-Xcc', '-DSAFARIER_BOUND_LOCAL_CANDIDATE']
     if variant == 'testing':
-        command += ['-Xswiftc', '-D', '-Xswiftc', 'SAFARIER_INTERNAL_TEST_APP']
+        command += ['-Xswiftc', '-D', '-Xswiftc', 'SAFARIER_INTERNAL_TEST_APP',
+                    '-Xcc', '-DSAFARIER_INTERNAL_TEST_APP']
     if variant == 'observer':
         command += ['-Xswiftc', '-D', '-Xswiftc', 'SAFARIER_WHEEL_OBSERVER_PROBE',
                     '-Xcc', '-DSAFARIER_WHEEL_OBSERVER_PROBE',

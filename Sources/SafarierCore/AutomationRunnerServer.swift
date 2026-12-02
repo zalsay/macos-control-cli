@@ -864,14 +864,18 @@ private actor FixtureContext {
         _ = try deadline.remaining(); try channel.requireOpen(before: deadline.cutoffNanoseconds())
         trace?.success()
         // The authenticated registered channel pins this process and its peer.
-        // Disk/package validation belongs to startup, not every request/reply.
+        // No full process/peer/repository revalidation on pinned request/reply traffic.
         if registrationNonce != nil, peerPinned, !establishPeer,
            expectedProfile == nil, expectedPreparation == nil { return }
         trace?.begin(.selfIdentity)
         try bridge.checkSelf(deadline: deadline)
-        trace?.success(); trace?.begin(.resources)
+        trace?.success()
+        #if !SAFARIER_INTERNAL_TEST_APP
+        trace?.begin(.resources)
         try bridge.checkResources(deadline: deadline)
-        trace?.success(); trace?.begin(.parentFirst)
+        trace?.success()
+        #endif
+        trace?.begin(.parentFirst)
         try checkController(deadline)
         trace?.success()
         if establishPeer && peerPinned { throw FixtureContextFailure.peerAlreadyPinned }
@@ -1083,8 +1087,10 @@ actor ControllerGenerationContext {
             try checkOpen(deadline)
             stage = .selfCheck
             try bridge.checkSelf(deadline: deadline)
+            #if !SAFARIER_INTERNAL_TEST_APP
             stage = .resources
             try bridge.checkResources(deadline: deadline)
+            #endif
             stage = .deadline
             let ms = min(2999, Int((try deadline.remaining() * 1000).rounded(.down)))
             guard ms > 0 else { throw HarnessError.deadline }

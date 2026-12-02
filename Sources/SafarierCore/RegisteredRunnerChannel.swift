@@ -118,8 +118,10 @@ public actor RegisteredRunnerChannel {
             let ready = try AutomationHandshakeCodec.readResponse(response, expectedProfileID: profileID, expectedNonce: nonce, expectedPID: owner.pid)
             stage = .selfCheck
             try bridge.checkSelf(deadline: d)
+            #if !SAFARIER_INTERNAL_TEST_APP
             stage = .resources
             try bridge.checkResources(deadline: d)
+            #endif
             stage = .childRecheck
             let after = try owner.metadata(using: bridge, deadline: d)
             stage = .birthMatch
@@ -147,8 +149,10 @@ public actor RegisteredRunnerChannel {
             guard !closed, owner.isRunning else { throw IdentityBridgeError.rejected }
             stage = .selfCheck
             try bridge.checkSelf(deadline: d)
+            #if !SAFARIER_INTERNAL_TEST_APP
             stage = .resources
             try bridge.checkResources(deadline: d)
+            #endif
             stage = .birth
             let now = try owner.metadata(using: bridge, deadline: d)
             stage = .birthMatch
@@ -349,8 +353,10 @@ public enum RegisteredRunnerServer {
             let challenge = try AutomationHandshakeCodec.readChallenge(hello, expectedProfileID: profileID)
             stage = .selfCheck
             try bridge.checkSelf(deadline: first)
+            #if !SAFARIER_INTERNAL_TEST_APP
             stage = .resources
             try bridge.checkResources(deadline: first)
+            #endif
             stage = .parentRecheck
             stage = .peer
             try checkController(first)
@@ -370,7 +376,10 @@ public enum RegisteredRunnerServer {
             while let request = try await reader.receive() {
                 let d = try RegistrationFrame.deadline()
                 let epoch = try RegistrationFrame.read(request, kind: "generation")
-                try bridge.checkSelf(deadline: d); try bridge.checkResources(deadline: d)
+                try bridge.checkSelf(deadline: d)
+                #if !SAFARIER_INTERNAL_TEST_APP
+                try bridge.checkResources(deadline: d)
+                #endif
                 try checkController(d)
                 guard epochs.accept(epoch) else { throw AutomationError(code: .invalidRequest) }
                 let raw = try await reader.receiveRegisteredDescriptor(timeout: try RegistrationFrame.descriptorTimeout(d))
