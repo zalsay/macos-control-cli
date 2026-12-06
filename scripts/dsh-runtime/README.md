@@ -33,9 +33,24 @@ Full file-by-file inspection remains part of offline review and installation. At
 
 ### 家庭门户的 Mac DSH 入口
 
-默认仍监听回环地址。需要接入家庭门户时，在 `~/Library/Application Support/Safarier/dsh/lan-listener.json` 写入 `{"version":1,"enabled":true,"bindAddress":"10.0.0.108"}`，文件必须由当前用户所有且权限为 `0600`。仅接受本机实际持有的 RFC 1918 IPv4，不允许通配地址。重启 Safarier 的 DSH 后生效；应仅在受信任的局域网启用。
+默认仍只监听 `127.0.0.1:61919`。在 `~/Library/Application Support/Safarier/dsh/lan-listener.json` 可显式开启 LAN（文件须由当前用户所有且权限为 `0600`）：
 
-Mac 地址保持 DSH 原生认证。家庭门户的 `/dsh-mac/` 必须经管理员 SSO 网关，不得在 Nginx 直接转发到 Mac。运行中的 Safarier 在同目录写入 `native-launch.json`（`0600`），包含仅供网关交换原生会话的启动凭据；不要把该文件、原生 URL 或令牌放进菜单、日志或浏览器。DSH 重启会更换启动令牌，需要同步新的凭据到群晖的 Mac 专用 Secret；该配置本身不会自动同步。
+- `{"version":1,"enabled":true,"bindAddress":"192.168.0.102"}`：保持既有模式，DSH 直接监听本机实际持有的指定 RFC 1918 IPv4。
+- `{"version":1,"enabled":true,"bindAddress":"0.0.0.0"}`：Safarier 在所有 IPv4 接口打开 `61919`，按原字节转发到 DSH 的 `127.0.0.1:61920`，包括 WebSocket。代理随 DSH 启停，不注入凭据，也不改写 Host、Origin 或 Cookie。仅将启动时分配的 RFC 1918 地址及门户域名加入 DSH 信任列表；更换网段后须重启 DSH，刷新允许的直连地址。凭据收据记录一个实际私网地址（按地址字符串排序取首项），不会记录 `0.0.0.0`。
+
+重启 Safarier 的 DSH 后生效。通配监听会覆盖包括 VPN 在内的所有 IPv4 接口；只应在可信网络或由防火墙限定范围时启用，不要将 `61919` 转发到互联网。未开启 TLS 时，直连为明文 HTTP。
+
+#### 使用自签名证书开启 LAN HTTPS
+
+1. 从仓库运行 `python3 scripts/dsh-runtime/generate-local-tls.py 192.168.0.102`，将地址换成本机的 LAN IP（可传入多个）。脚本生成自签名本地 CA（`tls/ca.pem`），只签发一张服务端证书（`tls/cert.pem` 和 `tls/key.pem`）后丢弃 CA 签名私钥。不覆盖旧证书、不改信任设置或监听配置。服务端证书包含这些 IP、`127.0.0.1` 和 `localhost`，有效期 365 天。IP 变化后，若新 IP 不在证书里，需要重新生成并更新信任。
+2. Safarier 的内嵌工作台只对当前 DSH HTTPS 地址使用本机的 `tls/ca.pem` 校验服务端证书，不改系统钥匙串。CA 文件必须由当前用户所有、不可为符号链接且权限不宽于 `0644`；无可用 CA 文件时使用系统默认校验。外部客户端仍需核对脚本输出的 SHA-256 指纹并信任相应的公开 `ca.pem`；不要分发 `key.pem`，也不要跳过浏览器警告。
+3. 在原有 LAN 配置中增加 `"tls":true`，例如 `{"version":1,"enabled":true,"bindAddress":"0.0.0.0","tls":true}`。重启 DSH 后用 `https://192.168.0.102:61919/` 访问，仍需要 DSH 原生认证。TLS 在 DSH 终止；代理只转发加密流量，缺少文件或权限不安全时不会回退到 HTTP。私钥须为当前用户所有且权限不宽于 `0600`，证书不宽于 `0644`，两者必须是普通文件且不能是符号链接。
+
+运行 `python3 scripts/dsh-runtime/test_webview_tls.py` 可用临时证书和回环端口验证内嵌 WKWebView 的 HTTPS 与 WSS，不会启动或重启 DSH。
+
+**启用后 `61919` 只接受 HTTPS。** 如果群晖网关还在通过 HTTP 访问 Mac 的 `61919`，先不要切换；网关需要改用 HTTPS 上游并验证该证书（不关闭验证）。`native-launch.json` 仅在 HTTPS 模式多写一个 `"scheme":"https"`，不会自动更新群晖配置。省略 `tls` 或设为 `false` 保持旧 HTTP 行为。
+
+Mac 地址保持 DSH 原生认证。家庭门户的 `/dsh-mac/` 必须经管理员 SSO 网关，不得在 Nginx 直接转发到 Mac。运行中的 Safarier 在同目录写入 `native-launch.json`（`0600`），用于网关交换原生会话。启动 token 也可在 Manager「设置 → DSH 工作台」按需查看；不要把该文件、原生 URL 或令牌发到聊天或日志。DSH 重启会更换启动令牌，需要同步新的凭据到群晖的 Mac 专用 Secret；该配置本身不会自动同步。
 
 Node version in that source anchor records the reviewer's finding; this tool does not execute Node and cannot itself establish the version or native module compatibility. Reviewers must verify those against the Node bytes included in the pinned manifest/image before approving the source edit.
 

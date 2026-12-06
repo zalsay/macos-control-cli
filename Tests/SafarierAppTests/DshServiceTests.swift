@@ -63,6 +63,70 @@ final class DshServiceTests: XCTestCase {
         ])
     }
 
+    func testWildcardProxyUsesOnlyLoopbackBackendAndExactPrivateAuthorities() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let config = root.appendingPathComponent(DshLANConfiguration.fileName)
+        try Data(#"{"version":1,"enabled":true,"bindAddress":"0.0.0.0"}"#.utf8).write(to: config)
+        XCTAssertEqual(chmod(config.path, 0o644), 0)
+        XCTAssertNil(DshLANConfiguration.load(from: config, localIPv4Addresses: ["192.168.0.102"]))
+        XCTAssertEqual(chmod(config.path, 0o600), 0)
+        let proxy = try XCTUnwrap(DshLANConfiguration.load(from: config, localIPv4Addresses: [
+            "192.168.0.102", "10.0.0.108", "127.0.0.1", "8.8.8.8", "::1",
+        ]))
+        XCTAssertTrue(proxy.usesProxy)
+        XCTAssertEqual(proxy.advertisedAddress, "10.0.0.108")
+        XCTAssertEqual(proxy.webViewAddress, "127.0.0.1")
+        XCTAssertEqual(DshLANConfiguration.arguments(for: proxy), [
+            "web", "--no-open", "--port", "61920", "--host", "127.0.0.1",
+            "--public-url", DshLANConfiguration.publicURL, "--trusted-host",
+            DshLANConfiguration.trustedHost, "10.0.0.108:61919", "192.168.0.102:61919",
+        ])
+    }
+
+    func testLANHTTPSIsExplicitAndKeepsTLSAtTheDSHBackend() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let config = root.appendingPathComponent(DshLANConfiguration.fileName)
+        try Data(#"{"version":1,"enabled":true,"bindAddress":"0.0.0.0","tls":true}"#.utf8).write(to: config)
+        XCTAssertEqual(chmod(config.path, 0o600), 0)
+        let settings = try XCTUnwrap(DshLANConfiguration.load(from: config, localIPv4Addresses: ["192.168.0.102"]))
+        let tls = try XCTUnwrap(settings.tlsFiles)
+        XCTAssertFalse(tls.hasSafePermissions)
+        try FileManager.default.createDirectory(at: tls.directory, withIntermediateDirectories: false,
+                                                attributes: [.posixPermissions: 0o700])
+        for path in [tls.certificate, tls.privateKey] {
+            try Data("fixture".utf8).write(to: path)
+            XCTAssertEqual(chmod(path.path, 0o600), 0)
+        }
+        XCTAssertTrue(tls.hasSafePermissions)
+        XCTAssertEqual(chmod(tls.privateKey.path, 0o644), 0)
+        XCTAssertFalse(tls.hasSafePermissions)
+        XCTAssertEqual(chmod(tls.privateKey.path, 0o600), 0)
+        try FileManager.default.removeItem(at: tls.privateKey)
+        try FileManager.default.createSymbolicLink(at: tls.privateKey, withDestinationURL: tls.certificate)
+        XCTAssertFalse(tls.hasSafePermissions)
+        XCTAssertEqual(DshLANConfiguration.arguments(for: settings), [
+            "web", "--no-open", "--port", "61920", "--host", "127.0.0.1",
+            "--public-url", DshLANConfiguration.publicURL, "--trusted-host",
+            DshLANConfiguration.trustedHost, "192.168.0.102:61919",
+            "--tls-cert", tls.certificate.path, "--tls-key", tls.privateKey.path,
+        ])
+        let url = DshStartupURL.localBootstrapURL(bindAddress: settings.webViewAddress, token: "fixture", usesTLS: true)
+        XCTAssertEqual(url?.scheme, "https")
+        XCTAssertEqual(url?.host, "127.0.0.1")
+        XCTAssertEqual(url?.port, 61919)
+        let httpsReceipt = DshNativeLaunchReceipt(bindAddress: settings.advertisedAddress, token: "fixture", scheme: "https")
+        let httpReceipt = DshNativeLaunchReceipt(bindAddress: settings.advertisedAddress, token: "fixture")
+        func json(_ receipt: DshNativeLaunchReceipt) throws -> [String: Any] {
+            try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(receipt)) as? [String: Any])
+        }
+        XCTAssertEqual(try json(httpsReceipt)["scheme"] as? String, "https")
+        XCTAssertNil(try json(httpReceipt)["scheme"])
+    }
+
     func testPublicStartupTokenIsRedactedAndLocalBootstrapStaysOnMacAddress() throws {
         let secret = "native-only-test-token"
         let advertised = try XCTUnwrap(URL(string: "https://i.meetlife.com.cn:3000/dsh-mac/?token=\(secret)"))

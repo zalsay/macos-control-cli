@@ -730,6 +730,7 @@ struct SubscriptionSidebarItem: View {
 
 enum SettingsCategory: String, CaseIterable, Identifiable {
     case jev = "jev"
+    case dsh = "dsh"
     case network = "network"
     case privacy = "privacy"
     case about = "about"
@@ -739,6 +740,7 @@ enum SettingsCategory: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .jev: return "JEV 视觉模型"
+        case .dsh: return "DSH 工作台"
         case .network: return "网络与代理"
         case .privacy: return "隐私与指纹防护"
         case .about: return "关于 Safarier"
@@ -748,6 +750,7 @@ enum SettingsCategory: String, CaseIterable, Identifiable {
     var systemImage: String {
         switch self {
         case .jev: return "sparkles.rectangle.stack"
+        case .dsh: return "key"
         case .network: return "network"
         case .privacy: return "shield.lefthalf.filled"
         case .about: return "info.circle"
@@ -757,6 +760,7 @@ enum SettingsCategory: String, CaseIterable, Identifiable {
     var subtitle: String {
         switch self {
         case .jev: return "自动化视觉定位模型与 API"
+        case .dsh: return "查看当前启动 Token"
         case .network: return "sing-box 核心进程与节点转发"
         case .privacy: return "Safari 原生反指纹扰动防护"
         case .about: return "版本 1.0.1 · 通用架构"
@@ -838,7 +842,7 @@ struct SettingsSectionView: View {
                     VStack(alignment: .leading, spacing: 14) {
                         let filtered = filteredCategories
 
-                        if filtered.contains(.jev) {
+                        if filtered.contains(.jev) || filtered.contains(.dsh) {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("集成与辅助")
                                     .font(.system(size: 10.5, weight: .semibold))
@@ -846,7 +850,8 @@ struct SettingsSectionView: View {
                                     .padding(.horizontal, 10)
                                     .padding(.top, 4)
 
-                                settingsItem(.jev)
+                                if filtered.contains(.jev) { settingsItem(.jev) }
+                                if filtered.contains(.dsh) { settingsItem(.dsh) }
                             }
                         }
 
@@ -899,6 +904,8 @@ struct SettingsSectionView: View {
                 switch category {
                 case .jev:
                     JEVConfigView(embedded: true)
+                case .dsh:
+                    DshSettingsDetailView()
                 case .network:
                     NetworkSettingsDetailView(model: model)
                 case .privacy:

@@ -3,18 +3,26 @@ import Foundation
 import Combine
 import WebKit
 import Darwin
+import Network
 
 struct DshLANConfiguration: Equatable {
     static let fileName = "lan-listener.json"
     static let trustedHost = "i.meetlife.com.cn:3000"
     static let publicURL = "https://i.meetlife.com.cn:3000/dsh-mac/"
     static let port = 61919
+    static let proxyBackendPort = 61920
+    static let loopback = "127.0.0.1"
 
     let bindAddress: String
+    var proxyAddresses: [String] = []
+    var tlsFiles: DshTLSFiles? = nil
+    var usesProxy: Bool { bindAddress == "0.0.0.0" }
+    var advertisedAddress: String { proxyAddresses.first ?? bindAddress }
+    var webViewAddress: String { usesProxy ? Self.loopback : bindAddress }
 
     /// Probe only for an address collision. Let the actual server report all
     /// other bind errors; never connect to or assume ownership of the listener.
-    static func portOccupied(_ host: String) -> Bool {
+    static func portOccupied(_ host: String, _ port: Int = Self.port) -> Bool {
         let fd = socket(AF_INET, SOCK_STREAM, 0)
         guard fd >= 0 else { return false }
         defer { close(fd) }
@@ -36,23 +44,38 @@ struct DshLANConfiguration: Equatable {
         guard let data = readUserOwned0600File(at: url),
               let object = try? JSONSerialization.jsonObject(with: data),
               let fields = object as? [String: Any],
-              Set(fields.keys) == Set(["version", "enabled", "bindAddress"]),
+              Set(fields.keys).subtracting(["tls"]) == Set(["version", "enabled", "bindAddress"]),
               let version = fields["version"] as? NSNumber,
               CFGetTypeID(version) != CFBooleanGetTypeID(),
               version.intValue == 1, version.doubleValue == 1,
               let enabled = fields["enabled"] as? NSNumber,
               CFGetTypeID(enabled) == CFBooleanGetTypeID(), enabled.boolValue,
-              let address = fields["bindAddress"] as? String,
-              isPrivateIPv4(address), localIPv4Addresses.contains(address) else { return nil }
-        return Self(bindAddress: address)
+              let address = fields["bindAddress"] as? String else { return nil }
+        var tlsFiles: DshTLSFiles?
+        if let value = fields["tls"] {
+            guard let flag = value as? NSNumber, CFGetTypeID(flag) == CFBooleanGetTypeID() else { return nil }
+            if flag.boolValue {
+                tlsFiles = DshTLSFiles(home: url.deletingLastPathComponent())
+            }
+        }
+        if address == "0.0.0.0" {
+            let addresses = localIPv4Addresses.filter(isPrivateIPv4).sorted()
+            return Self(bindAddress: address, proxyAddresses: addresses, tlsFiles: tlsFiles)
+        }
+        guard isPrivateIPv4(address), localIPv4Addresses.contains(address) else { return nil }
+        return Self(bindAddress: address, tlsFiles: tlsFiles)
     }
 
     static func arguments(for configuration: Self?) -> [String] {
-        var arguments = ["web", "--no-open", "--port", String(port)]
+        var arguments = ["web", "--no-open", "--port", String(configuration?.usesProxy == true ? proxyBackendPort : port)]
         guard let configuration else { return arguments }
-        arguments += ["--host", configuration.bindAddress,
+        arguments += ["--host", configuration.usesProxy ? loopback : configuration.bindAddress,
                       "--public-url", publicURL,
                       "--trusted-host", trustedHost]
+        arguments += configuration.proxyAddresses.map { "\($0):\(port)" }
+        if let tls = configuration.tlsFiles {
+            arguments += ["--tls-cert", tls.certificate.path, "--tls-key", tls.privateKey.path]
+        }
         return arguments
     }
 
@@ -118,6 +141,8 @@ struct DshNativeLaunchReceipt: Encodable {
     let port = DshLANConfiguration.port
     let publicURL = DshLANConfiguration.publicURL
     let token: String
+    // Omitted for the legacy HTTP receipt so existing portal consumers stay compatible.
+    var scheme: String? = nil
 
     static let fileName = "native-launch.json"
 
@@ -192,9 +217,9 @@ enum DshStartupURL {
         return token
     }
 
-    static func localBootstrapURL(bindAddress: String, token: String) -> URL? {
+    static func localBootstrapURL(bindAddress: String, token: String, usesTLS: Bool = false) -> URL? {
         var components = URLComponents()
-        components.scheme = "http"
+        components.scheme = usesTLS ? "https" : "http"
         // Keep the native WebView on the bound Mac address, never the portal URL.
         components.host = bindAddress
         components.port = DshLANConfiguration.port
@@ -255,6 +280,7 @@ final class DshService: ObservableObject {
     private let portOccupied: (String) -> Bool
     private var portWait: Task<Void, Never>?
     private var activeLANConfiguration: DshLANConfiguration?
+    private var lanProxy: DshLoopbackProxy?
     private var launchReceiptURL: URL?
     private var pendingStdoutLine = ""
     private var pendingStderrLine = ""
@@ -278,7 +304,7 @@ final class DshService: ObservableObject {
          homeURL: URL = FileManager.default.homeDirectoryForCurrentUser,
          environment: @escaping () -> [String: String] = { ProcessInfo.processInfo.environment },
          availableIPv4Addresses: @escaping () -> Set<String> = { DshLANConfiguration.localIPv4Addresses() },
-         portOccupied: @escaping (String) -> Bool = DshLANConfiguration.portOccupied) {
+         portOccupied: @escaping (String) -> Bool = { DshLANConfiguration.portOccupied($0) }) {
         self.controlledProvider = controlledProvider
         self.controlledHome = homeURL
         self.controlledEnvironment = environment
@@ -288,7 +314,7 @@ final class DshService: ObservableObject {
     }
     #else
     private init() {
-        self.portOccupied = DshLANConfiguration.portOccupied
+        self.portOccupied = { DshLANConfiguration.portOccupied($0) }
         self.availableIPv4Addresses = { DshLANConfiguration.localIPv4Addresses() }
         installTerminationObserver()
     }
@@ -315,6 +341,7 @@ final class DshService: ObservableObject {
         if let observer = terminationObserver {
             NotificationCenter.default.removeObserver(observer)
         }
+        lanProxy?.stop()
         #if SAFARIER_INTERNAL_TEST_APP && SAFARIER_BOUND_LOCAL_CANDIDATE
         // The owned process is retained by its termination callback until exit.
         #else
@@ -429,22 +456,25 @@ final class DshService: ObservableObject {
         outPipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
             let data = handle.availableData
             guard !data.isEmpty, let text = String(data: data, encoding: .utf8) else { return }
-            DispatchQueue.main.async {
-            self?.handleOutput(text, from: .stdout)
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.process === proc else { return }
+                self.handleOutput(text, from: .stdout)
             }
         }
 
         errPipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
             let data = handle.availableData
             guard !data.isEmpty, let text = String(data: data, encoding: .utf8) else { return }
-            DispatchQueue.main.async {
-            self?.handleOutput(text, from: .stderr)
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.process === proc else { return }
+                self.handleOutput(text, from: .stderr)
             }
         }
 
         proc.terminationHandler = { [weak self] proc in
-            DispatchQueue.main.async {
-                self?.handleTermination(proc)
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.process === proc else { return }
+                self.handleTermination(proc)
             }
         }
 
@@ -469,6 +499,7 @@ final class DshService: ObservableObject {
     func stop(gracefulOnly: Bool = false) {
         portWait?.cancel()
         portWait = nil
+        stopLANProxy()
         cachedWebView?.stopLoading()
         cachedWebView?.removeFromSuperview()
         cachedWebView = nil
@@ -704,27 +735,70 @@ final class DshService: ObservableObject {
 
         if let configuration = activeLANConfiguration {
             guard DshStartupURL.isExpectedPublicURL(advertisedURL),
-                  let localURL = DshStartupURL.localBootstrapURL(bindAddress: configuration.bindAddress, token: token),
+                  let localURL = DshStartupURL.localBootstrapURL(bindAddress: configuration.webViewAddress, token: token,
+                                                                 usesTLS: configuration.tlsFiles != nil),
                   let receiptURL = launchReceiptURL else { return }
-            let receipt = DshNativeLaunchReceipt(bindAddress: configuration.bindAddress, token: token)
-            do {
-                try DshNativeLaunchReceipt.write(receipt, to: receiptURL)
-            } catch {
-                currentURL = nil
-                status = .failed("无法安全写入 DSH 本机启动凭据；LAN 服务未开放。")
-                process?.terminate()
-                #if SAFARIER_INTERNAL_TEST_APP && SAFARIER_BOUND_LOCAL_CANDIDATE
-                controlledProcess?.terminate()
-                #endif
-                return
+            guard lanProxy == nil else { return }
+            if configuration.usesProxy {
+                do {
+                    let proxy = try DshLoopbackProxy(listenPort: UInt16(DshLANConfiguration.port),
+                                                     upstreamPort: UInt16(DshLANConfiguration.proxyBackendPort))
+                    lanProxy = proxy
+                    proxy.start { [weak self, weak proxy] state in
+                        DispatchQueue.main.async { [weak self, weak proxy] in
+                            guard let self, let proxy, self.lanProxy === proxy else { return }
+                            switch state {
+                            case .ready:
+                                guard self.status == .starting else { return }
+                                self.completeLANStartup(configuration, token: token, localURL: localURL, receiptURL: receiptURL)
+                            case .failed, .waiting, .cancelled:
+                                self.failLANStartup("无法监听 DSH 局域网代理端口 \(DshLANConfiguration.port)。")
+                            default: break
+                            }
+                        }
+                    }
+                } catch {
+                    failLANStartup("无法创建 DSH 局域网代理。")
+                }
+            } else {
+                completeLANStartup(configuration, token: token, localURL: localURL, receiptURL: receiptURL)
             }
-            currentURL = localURL
-            status = .running(url: localURL)
         } else if ["127.0.0.1", "localhost", "::1"].contains(advertisedURL.host?.lowercased() ?? ""),
                   advertisedURL.port == DshLANConfiguration.port {
             currentURL = advertisedURL
             status = .running(url: advertisedURL)
         }
+    }
+
+    private func completeLANStartup(_ configuration: DshLANConfiguration, token: String, localURL: URL, receiptURL: URL) {
+        do {
+            // The wildcard is never a connectable address for the gateway.
+            if !configuration.usesProxy || !configuration.proxyAddresses.isEmpty {
+                let receipt = DshNativeLaunchReceipt(bindAddress: configuration.advertisedAddress, token: token,
+                                                     scheme: configuration.tlsFiles == nil ? nil : "https")
+                try DshNativeLaunchReceipt.write(receipt, to: receiptURL)
+            }
+            currentURL = localURL
+            status = .running(url: localURL)
+        } catch {
+            failLANStartup("无法安全写入 DSH 本机启动凭据；LAN 服务未开放。")
+        }
+    }
+
+    private func stopLANProxy() {
+        lanProxy?.stop()
+        lanProxy = nil
+    }
+
+    private func failLANStartup(_ message: String) {
+        stopLANProxy()
+        if let launchReceiptURL { DshNativeLaunchReceipt.remove(at: launchReceiptURL) }
+        currentURL = nil
+        status = .failed(message)
+        process?.terminate()
+        #if SAFARIER_INTERNAL_TEST_APP && SAFARIER_BOUND_LOCAL_CANDIDATE
+        controlledProcess?.terminate()
+        #endif
     }
 
     private func prepareListenerConfiguration(home: URL) -> Bool {
@@ -754,6 +828,15 @@ final class DshService: ObservableObject {
         }
         DshNativeLaunchReceipt.remove(at: receiptURL)
         launchReceiptURL = receiptURL
+        if let tls = activeLANConfiguration?.tlsFiles, !tls.hasSafePermissions {
+            status = .failed("DSH HTTPS 证书或私钥缺失，或文件权限不安全。请检查 DSH 数据目录的 tls 子目录及其中的 cert.pem、key.pem。未启动 HTTP 回退。")
+            return false
+        }
+        if activeLANConfiguration?.usesProxy == true,
+           DshLANConfiguration.portOccupied(DshLANConfiguration.loopback, DshLANConfiguration.proxyBackendPort) {
+            status = .failed("DSH 回环后端端口 \(DshLANConfiguration.proxyBackendPort) 已被占用。")
+            return false
+        }
         return true
     }
 
@@ -773,7 +856,8 @@ final class DshService: ObservableObject {
 
         let wv = WKWebView(frame: .zero, configuration: config)
         wv.customUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Safarier/1.0"
-        let navigation = DshWebNavigation(serviceURL: url)
+        let localCA = activeLANConfiguration?.tlsFiles?.loadLocalCA()
+        let navigation = DshWebNavigation(serviceURL: url, localCA: localCA)
         webNavigation = navigation
         wv.uiDelegate = navigation
         wv.navigationDelegate = navigation
@@ -792,6 +876,7 @@ final class DshService: ObservableObject {
     }
 
     private func handleTermination(_ proc: Process) {
+        stopLANProxy()
         if let launchReceiptURL { DshNativeLaunchReceipt.remove(at: launchReceiptURL) }
         launchReceiptURL = nil
         cachedWebView?.stopLoading()
