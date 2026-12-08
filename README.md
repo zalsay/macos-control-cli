@@ -34,7 +34,7 @@ The runner reuses the connection and latest frame. Use `--frame` if the first in
 
 ## ESP32 BLE input
 
-For a standalone client on an Ubuntu X11 desktop, see [MBC for Ubuntu](docs/MBC-UBUNTU.md). It connects to the ESP32 from the same Ubuntu machine that receives input.
+[MBC for Debian and Ubuntu](docs/MBC-UBUNTU.md) supports direct local input via `--local` (`/dev/uinput`) and pilot-2 Bluetooth input on a single X11 display.
 
 The macOS package includes [`mbc` / `macos-ble-control`](mbc/README.md). Standalone commands use `0–100` integer percentages of the main display:
 

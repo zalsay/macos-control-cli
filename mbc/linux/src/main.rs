@@ -2,6 +2,8 @@ mod bluez;
 mod display;
 mod plan;
 mod protocol;
+#[cfg(target_os = "linux")]
+mod uinput;
 
 use protocol::{Desktop, Screen};
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -37,11 +39,26 @@ async fn run() -> Result<()> {
         return Ok(());
     }
     if plan.dry_run {
-        println!(
-            "{}",
-            serde_json::json!({"device":plan.device.map_or_else(||"pilot-2".into(), |a|a.to_string()), "commands":plan.actions.iter().map(plan::Action::preview).collect::<Vec<_>>()})
-        );
+        let commands = plan
+            .actions
+            .iter()
+            .map(plan::Action::preview)
+            .collect::<Vec<_>>();
+        let preview = if plan.local {
+            serde_json::json!({"backend":"uinput", "commands":commands})
+        } else {
+            serde_json::json!({"device":plan.device.map_or_else(||"pilot-2".into(), |a|a.to_string()), "commands":commands})
+        };
+        println!("{preview}");
         return Ok(());
+    }
+    if plan.local {
+        #[cfg(target_os = "linux")]
+        return uinput::execute(&plan.actions);
+        #[cfg(not(target_os = "linux"))]
+        {
+            return Err("--local is supported only on Linux".into());
+        }
     }
     let desktop = LocalDesktop(if plan.actions.iter().any(plan::Action::pointer) {
         let display = display::X11::open()?;
@@ -178,6 +195,39 @@ mod tests {
             assert_eq!(wire.sent.len(), if sends { 2 } else { 1 });
             assert_eq!(wire.sent[0], "screen 1920 1080");
             assert_eq!(results.len(), usize::from(sends));
+        }
+    }
+}
+
+#[cfg(test)]
+mod local_tests {
+    use crate::plan::{parse, Action};
+
+    #[test]
+    fn local_plan_reuses_input_actions_and_rejects_ble_options() {
+        let p = parse(
+            [
+                "--local",
+                "--dry-run",
+                "--move",
+                "52,54",
+                "--click",
+                "--key",
+                "ctrl+a",
+            ]
+            .into_iter(),
+        )
+        .unwrap();
+        assert!(p.local && p.dry_run);
+        assert!(matches!(
+            p.actions.as_slice(),
+            [Action::Move(52, 54), Action::Click(52, 54), Action::Key(_)]
+        ));
+        for args in [
+            vec!["--list-devices", "--local"],
+            vec!["--local", "--status", "--adapter", "hci0"],
+        ] {
+            assert!(parse(args.into_iter()).is_err());
         }
     }
 }

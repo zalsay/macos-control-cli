@@ -34,7 +34,7 @@ mcc script --connection "$CONNECTION_ID" --file /absolute/flow.json
 
 ## ESP32 蓝牙输入
 
-Ubuntu 本机 X11 单屏可使用[独立版 MBC](docs/MBC-UBUNTU.md)，在接收输入的同一台 Ubuntu 上连接 ESP32。
+[Debian / Ubuntu 独立版 MBC](docs/MBC-UBUNTU.md) 支持 `--local` 直接模拟本机键鼠，也保留 X11 单屏的 ESP32 蓝牙模式。
 
 macOS 功能包自带 [`mbc` / `macos-ble-control`](mbc/README.md)。独立命令使用主屏的 `0–100` 整数百分比：
 

@@ -1,19 +1,21 @@
 use crate::Result;
 
-pub const HELP: &str = "mbc — Ubuntu pilot-2 BLE, local X11 single display\n\
-Usage: mbc [--adapter hciN] [--device AA:BB:CC:DD:EE:FF] <operations> [--dry-run]\n\
-  --list-devices        List paired devices without starting a scan or sending input\n\
-  --status              Read firmware status\n\
-  --move x,y            Move to integer screen percentages (0–100)\n\
-  --click [x,y]         Click there, at the last command target, or at the current pointer\n\
-  --type TEXT           Type US keyboard ASCII; accepts newline and tab\n\
-  --key KEY             Send a key or chord (e.g. enter, ctrl+a)\n\
-  --scroll v[,h]        Wheel ticks (−127…127); positive is up/right\n\
-  --dry-run             Print the validated plan; no Bluetooth or X11 access\n\
-  -h, --help            Show this help\n\
-Pair the device in Ubuntu's Bluetooth settings first. Pointer commands require\n\
-a local X11 session, one active output and firmware supporting screen width height.\n\
-Operations run in order and stop at the first failure, with no automatic retry.\n";
+pub const HELP: &str = "mbc — Linux local virtual input or pilot-2 BLE
+Usage: mbc [--local | [--adapter hciN] [--device AA:BB:CC:DD:EE:FF]] <operations> [--dry-run]
+  --local               Use /dev/uinput for this machine; Bluetooth is not required
+  --list-devices        List paired Bluetooth devices without starting a scan
+  --status              Check /dev/uinput access in local mode, or read firmware status
+  --move x,y            Move to integer screen percentages (0–100)
+  --click [x,y]         Click there, at the last command target, or at the current pointer
+  --type TEXT           Type US keyboard ASCII; accepts newline and tab
+  --key KEY             Send a key or chord (e.g. enter, ctrl+a)
+  --scroll v[,h]        Wheel ticks (−127…127); positive is up/right
+  --dry-run             Print the validated plan without accessing any input backend
+  -h, --help            Show this help
+Default BLE mode requires a paired pilot-2. BLE pointer commands require local
+X11, one active output and firmware supporting screen width height.
+Operations run in order and stop at the first failure, with no automatic retry.
+";
 
 #[derive(Debug)]
 pub enum Action {
@@ -47,6 +49,7 @@ pub struct Plan {
     pub help: bool,
     pub dry_run: bool,
     pub list: bool,
+    pub local: bool,
     pub adapter: Option<String>,
     pub device: Option<bluer::Address>,
     pub actions: Vec<Action>,
@@ -68,6 +71,7 @@ pub fn parse<'a>(args: impl Iterator<Item = &'a str>) -> Result<Plan> {
             }
             "--dry-run" => plan.dry_run = true,
             "--list-devices" => plan.list = true,
+            "--local" => plan.local = true,
             "--adapter" if plan.adapter.is_none() => {
                 let name = args.next().ok_or_else(missing)?;
                 let index = name.strip_prefix("hci").unwrap_or("");
@@ -116,8 +120,15 @@ pub fn parse<'a>(args: impl Iterator<Item = &'a str>) -> Result<Plan> {
             return Err("plan exceeds 256 packets".into());
         }
     }
-    if plan.list && (plan.dry_run || plan.device.is_some() || !plan.actions.is_empty()) {
+    if plan.list
+        && (plan.dry_run || plan.device.is_some() || plan.local || !plan.actions.is_empty())
+    {
         return Err("--list-devices may only be combined with --adapter".into());
+    }
+    if plan.local && (plan.adapter.is_some() || plan.device.is_some() || plan.list) {
+        return Err(
+            "--local cannot be combined with Bluetooth device selection or --list-devices".into(),
+        );
     }
     if !plan.help && !plan.list && plan.actions.is_empty() {
         return Err("specify at least one operation".into());
