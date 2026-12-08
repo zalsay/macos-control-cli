@@ -48,6 +48,32 @@ Ordinary MCC input operations that support `--eb`, and JSON steps with `"eb": tr
 
 Dynamic sync requires **both an updated MBC and pilot‑2 firmware that supports `screen`**. MCC ships the Mac client, not the firmware source or image. Old firmware rejects the sync, so the new client stops before sending pointer input. See [ESP BLE commands and limits](docs/ESPBLE.md).
 
+## MBC local input on Xvfb
+
+[`mbc --local`](docs/MBC-UBUNTU.md) injects real kernel input through `/dev/uinput`. A real Xorg session consumes those devices through libinput/evdev; Xvfb has no input driver and never reads `/dev/input`, so its events have to be replayed into the X server. [`mbc/linux/tools/uinput-x11-bridge.py`](mbc/linux/tools/uinput-x11-bridge.py) does that with XTEST — the same injection path x11vnc uses for human input.
+
+The bridge watches for the `MBC Virtual Mouse` and `MBC Virtual Keyboard` devices that each `mbc --local` invocation creates. It maps `ABS_X`/`ABS_Y` (`0–10000`, the `0–100` percent grid) to screen pixels, translates evdev key codes to X key codes (`evdev + 8`), and sends wheel ticks as buttons 4–7. It needs Python 3 and the system `libX11`/`libXtst` libraries, and it must run as a user that can read `/dev/input/event*` with `DISPLAY` pointing at the target server. Start it before sending input:
+
+```bash
+nohup mbc/linux/tools/uinput-x11-bridge.py --display :11 > bridge.log 2>&1 &
+mbc --local --status
+mbc --local --move 50,44
+mbc --local --click 50,44
+mbc --local --type 'hello' --key enter
+mbc --local --scroll -3,0
+```
+
+`mbc --local` needs read/write access to `/dev/uinput`. On Ubuntu, grant it to trusted desktop accounts with:
+
+```bash
+# /etc/udev/rules.d/60-uinput-mbc.rules
+KERNEL=="uinput", SUBSYSTEM=="misc", GROUP="input", MODE="0660"
+echo uinput >/etc/modules-load.d/uinput.conf   # load the module on boot
+usermod -aG input <desktop-user>
+```
+
+Limits: each `mbc --local` call keeps its device nodes for roughly 600 ms, so the bridge must already be running. `--type` accepts US keyboard ASCII only, and local coordinates have 1% granularity. Members of `input` can also read every `/dev/input/event*` device, so grant that group only to trusted accounts.
+
 ## macOS control panel
 
 The [Tauri control panel](docs/CONTROL-PANEL.md) manages a local Host's listen address, port, TLS and token file; tests and selects an ESP32 device; and imports, edits, validates and exports JSON scripts. The library manages scripts; execution stays in `mcc script`. The `.app` is built separately and uses the complete MCC package selected in its Host page.
