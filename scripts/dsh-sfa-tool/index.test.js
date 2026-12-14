@@ -65,6 +65,57 @@ test('native refusals and release receipts are not rewritten, and connect never 
   assert.ok(calls.every(([argv]) => argv[0] === 'control'))
 })
 
+test('authorization refusals are passed through without retries or retaining state', async () => {
+  for (const error of ['CONSENT_REQUIRED', 'APPLE_EVENTS_NOT_PERMITTED']) {
+    const native = { ...failure(error), message: 'Use the existing explicit authorization flow.' }
+    const { calls, call } = fixture((_argv, n) => reply(n === 1 ? native : success({ connection })))
+    assert.deepEqual(await call(connect), native)
+    assert.deepEqual(calls.map(([argv]) => argv), [connectArgv])
+    assert.deepEqual(await call(connect), success({ connection }))
+    assert.deepEqual(calls.map(([argv]) => argv), [connectArgv, connectArgv])
+  }
+})
+
+
+test('explicit authorize invokes native consent request and preserves all five receipt outcomes', async () => {
+  for (const [status, osStatus, error] of [
+    ['allowed', 0], ['consent_required', -1744, 'CONSENT_REQUIRED'],
+    ['not_permitted', -1743, 'APPLE_EVENTS_NOT_PERMITTED'],
+    ['target_changed', 0, 'TARGET_CHANGED'], ['unavailable', null, 'UNAVAILABLE'],
+  ]) {
+    const authorization = { status, statusDescription: 'native receipt', osStatus, businessEventSent: false }
+    const { calls, call } = fixture(() => ({ code: error ? 1 : 0, stdout: JSON.stringify(authorization) }))
+    const { signal } = new AbortController()
+    assert.deepEqual(await call({ operation: 'authorize' }, { signal }), error
+      ? { status: 'error', error, authorization } : { status: 'ok', authorization })
+    assert.deepEqual(calls, [[['authorize', '--request'], { signal }]])
+  }
+})
+
+test('authorize fails closed on malformed or contradictory receipts without retrying', async () => {
+  const allowed = { status: 'allowed', statusDescription: 'native receipt', osStatus: 0, businessEventSent: false }
+  for (const result of [
+    { code: 1, stdout: '' }, { code: 0, stdout: 'null' },
+    { code: 1, stdout: JSON.stringify(allowed) },
+    { code: 0, stdout: JSON.stringify({ ...allowed, osStatus: -1743 }) },
+    { code: 0, stdout: JSON.stringify({ ...allowed, businessEventSent: true }) },
+    { code: 1, stdout: JSON.stringify({ ...allowed, status: 'toString' }) },
+  ]) {
+    const { calls, call } = fixture(() => result)
+    assert.deepEqual(await call({ operation: 'authorize' }), { status: 'error', error: 'INDETERMINATE_RESULT' })
+    assert.equal(calls.length, 1)
+  }
+})
+
+test('authorize accepts no overrides and does not start if already cancelled', async () => {
+  const { calls, call } = fixture(() => reply(success()))
+  for (const extra of [{ profile }, { connection }, { text: '--request' }, { runtime: '/tmp/other' }]) {
+    assert.equal((await call({ operation: 'authorize', ...extra })).error, 'INVALID_REQUEST')
+  }
+  assert.equal((await call({ operation: 'authorize' }, { signal: AbortSignal.abort() })).error, 'CANCELLED')
+  assert.deepEqual(calls, [])
+})
+
 test('missing or malformed replies only affect the current call and are not retried', async () => {
   const f = fixture((_argv, n) => {
     if (n === 1) return { code: 1, stdout: '{"partial":' }
@@ -107,8 +158,8 @@ test('maps native arguments without modifying their values', async () => {
 
 test('covers the browser control and read-only diagnostic command surface', async () => {
   const t = createSfaTool()
-  assert.deepEqual([...t.parameters.operation.enum].sort(), [
-    'back', 'cancel', 'capabilities', 'click', 'click-target', 'connect', 'disconnect',
+  assert.deepEqual([...t.parameters.properties.operation.enum].sort(), [
+    'authorize', 'back', 'batch', 'cancel', 'capabilities', 'click', 'click-target', 'connect', 'disconnect',
     'mouseDown', 'mouseUp', 'move', 'navigate', 'observe', 'press', 'release',
     'select-file', 'state', 'status', 'type',
   ].sort())
@@ -178,9 +229,61 @@ test('registers the sfa tool with caller-supplied profile and connection fields'
   apply({ effect: cb => cb(), tools: { register: tool => { registered = tool } } })
   assert.deepEqual(inject, ['tools'])
   assert.equal(registered.name, 'sfa')
-  assert.ok(registered.parameters.profile)
-  assert.ok(registered.parameters.connection)
-  assert.equal(registered.parameters.paths.type, 'array')
-  assert.equal(registered.parameters.paths.items.type, 'string')
-  assert.equal(registered.parameters.startIfNeeded, undefined)
+  const { properties } = registered.parameters
+  assert.equal(registered.parameters.type, 'object')
+  assert.deepEqual(registered.parameters.required, ['operation'])
+  assert.ok(properties.profile)
+  assert.ok(properties.connection)
+  assert.equal(properties.paths.type, 'array')
+  assert.equal(properties.paths.items.type, 'string')
+  assert.equal(properties.startIfNeeded, undefined)
+  assert.equal(properties.steps.items.type, 'object')
+  assert.equal(properties.steps.items.properties.waitMs.type, 'integer')
+  assert.equal(properties.stopOnError.type, 'boolean')
+})
+
+
+test('forwards a single batch to native SFA over stdin without expanding or replaying it', async () => {
+  const input = { operation: 'batch', profile, steps: [
+    { operation: 'connect' },
+    { operation: 'observe', waitMs: 250 },
+    { operation: 'press', frame: '$last.frame', key: 'Enter' },
+  ] }
+  const result = success({ batch: true, connection, failedSteps: [], steps: [
+    { index: 0, operation: 'connect', waitMs: 0, result: success({ connection }) },
+    { index: 1, operation: 'observe', waitMs: 250, result: success({ connection, frame }) },
+    { index: 2, operation: 'press', waitMs: 0, result: success({ sent: true, effectVerified: false }) },
+  ] })
+  const { calls, call } = fixture(() => reply(result))
+  const { signal } = new AbortController()
+  assert.deepEqual(await call(input, { signal }), result)
+  assert.deepEqual(calls, [[['control', 'batch', '--json-stdin'], { signal, stdin: JSON.stringify(input) }]])
+})
+
+test('forwards a native failure with partial batch receipts; never falls back to individual commands', async () => {
+  const input = { operation: 'batch', connection, steps: [{ operation: 'state' }, { operation: 'release' }] }
+  const result = { ...failure('INDETERMINATE_RESULT'), batch: true, connection, failedStep: 1, failedSteps: [1], steps: [
+    { index: 0, operation: 'state', waitMs: 0, result: success() },
+    { index: 1, operation: 'release', waitMs: 0, result: { status: 'error', error: 'INDETERMINATE_RESULT' } },
+  ] }
+  const { calls, call } = fixture((_argv, n) => n === 1 ? reply(result) : reply(success()))
+  assert.deepEqual(await call(input), result)
+  assert.deepEqual(await call(input), { status: 'error', error: 'INDETERMINATE_RESULT' })
+  assert.equal(calls.length, 2)
+  assert.ok(calls.every(([argv]) => argv.join(' ') === 'control batch --json-stdin'))
+})
+
+test('batch rejects overrides, oversize documents and invalid envelopes before spawning', async () => {
+  const { calls, call } = fixture(() => reply(success()))
+  for (const input of [
+    { operation: 'batch', app: '/tmp/Other.app', steps: [{ operation: 'status' }] },
+    { operation: 'batch', steps: [] },
+    { operation: 'batch', steps: Array(17).fill({ operation: 'status' }) },
+    { operation: 'batch', steps: [{ operation: 'type', text: 'x'.repeat(65536) }] },
+    { operation: 'batch', stopOnError: 'false', steps: [{ operation: 'status' }] },
+  ]) assert.deepEqual(await call(input), { status: 'error', error: 'INVALID_REQUEST' })
+  const controller = new AbortController(); controller.abort()
+  assert.deepEqual(await call({ operation: 'batch', steps: [{ operation: 'status' }] }, { signal: controller.signal }),
+    { status: 'error', error: 'CANCELLED' })
+  assert.equal(calls.length, 0)
 })

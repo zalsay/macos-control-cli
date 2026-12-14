@@ -17,17 +17,22 @@ protocol FormAutofillBridgeDelegate: AnyObject {
 @MainActor
 final class FormAutofillBridge: NSObject, WKScriptMessageHandler {
     static let messageHandlerName = "safarierAutofill"
+    static let managerContentWorld = WKContentWorld.world(name: "SafarierManagerAutofill")
 
     weak var delegate: FormAutofillBridgeDelegate?
 
     /// 预先注入的表单探测、建议下拉框与提交捕获脚本
-    static var userScript: WKUserScript {
+    static var userScript: WKUserScript { makeUserScript(forManager: false) }
+    static var managerUserScript: WKUserScript { makeUserScript(forManager: true) }
+
+    private static func makeUserScript(forManager: Bool) -> WKUserScript {
         let source = """
         (function() {
             if (window.__safarierAutofillInstalled) return;
             window.__safarierAutofillInstalled = true;
             window.__safarierAutofilling = false;
             window.__safarierActiveInput = null;
+            const manager = \(forManager);
 
             function getDomain() {
                 try {
@@ -114,6 +119,8 @@ final class FormAutofillBridge: NSObject, WKScriptMessageHandler {
                     }
                 }
 
+                if (manager && (!passInput || !passInput.isConnected || !active?.isConnected)) return;
+
                 try {
                     window.__safarierAutofilling = true;
                     if (userInput && username && userInput.value !== username) {
@@ -151,6 +158,7 @@ final class FormAutofillBridge: NSObject, WKScriptMessageHandler {
 
             // --- 选项下拉框逻辑 ---
             let popupHost = null;
+            let popupShadow = null;
             let currentOptions = [];
             let selectedIndex = -1;
 
@@ -159,14 +167,15 @@ final class FormAutofillBridge: NSObject, WKScriptMessageHandler {
                     try { popupHost.remove(); } catch(e) {}
                     popupHost = null;
                 }
+                popupShadow = null;
                 currentOptions = [];
                 selectedIndex = -1;
             }
             window.__safarierDismissAutofillPopup = dismissPopup;
 
             function updateSelection(newIndex) {
-                if (!popupHost || !popupHost.shadowRoot) return;
-                const items = popupHost.shadowRoot.querySelectorAll('.item');
+                if (!popupShadow) return;
+                const items = popupShadow.querySelectorAll('.item');
                 if (items.length === 0) return;
                 if (selectedIndex >= 0 && selectedIndex < items.length) {
                     items[selectedIndex].classList.remove('selected');
@@ -203,7 +212,8 @@ final class FormAutofillBridge: NSObject, WKScriptMessageHandler {
                 popupHost.id = '__safarier_autofill_container';
                 popupHost.style.cssText = 'all: initial !important; position: fixed !important; z-index: 2147483647 !important; pointer-events: auto !important;';
 
-                const shadow = popupHost.attachShadow({ mode: 'open' });
+                const shadow = popupHost.attachShadow({ mode: manager ? 'closed' : 'open' });
+                popupShadow = shadow;
                 shadow.innerHTML = `
                     <style>
                         :host {
@@ -328,6 +338,7 @@ final class FormAutofillBridge: NSObject, WKScriptMessageHandler {
                         </div>
                     `;
                     item.addEventListener('mousedown', function(e) {
+                        if (manager && !e.isTrusted) return;
                         e.preventDefault();
                         e.stopPropagation();
                         fillCredentialPair(opt.username, opt.password);
@@ -358,13 +369,15 @@ final class FormAutofillBridge: NSObject, WKScriptMessageHandler {
                     }
                 }
 
-                popupHost.style.top = top + 'px';
-                popupHost.style.left = left + 'px';
-                popupHost.style.width = dropdownWidth + 'px';
+                // Match the priority of the inline CSS reset on the popup host.
+                popupHost.style.setProperty('top', top + 'px', 'important');
+                popupHost.style.setProperty('left', left + 'px', 'important');
+                popupHost.style.setProperty('width', dropdownWidth + 'px', 'important');
             };
 
             // 监听输入框获得焦点/点击事件（用户点击账号框或密码框时请求显示自动填充选项）
             function handleFieldFocus(e) {
+                if (manager && !e.isTrusted) return;
                 if (window.__safarierAutofilling) return;
                 const target = e.target;
                 if (!target || target.tagName !== 'INPUT') return;
@@ -396,7 +409,7 @@ final class FormAutofillBridge: NSObject, WKScriptMessageHandler {
 
             // 监听键盘按键：Escape 关闭，ArrowDown/ArrowUp 切换，Enter 确认填充
             document.addEventListener('keydown', function(e) {
-                if (!popupHost) return;
+                if (!popupHost || (manager && !e.isTrusted)) return;
                 if (e.key === 'Escape') {
                     e.preventDefault();
                     e.stopPropagation();
@@ -450,6 +463,7 @@ final class FormAutofillBridge: NSObject, WKScriptMessageHandler {
 
             // 监听表单 submit 事件
             document.addEventListener('submit', function(e) {
+                if (manager && !e.isTrusted) return;
                 if (window.__safarierAutofilling) return;
                 const form = e.target;
                 if (!form || !form.querySelectorAll) return;
@@ -461,6 +475,7 @@ final class FormAutofillBridge: NSObject, WKScriptMessageHandler {
 
             // 监听点击提交按钮
             document.addEventListener('click', function(e) {
+                if (manager && !e.isTrusted) return;
                 if (window.__safarierAutofilling) return;
                 const target = e.target;
                 if (!target || !target.closest) return;
@@ -477,7 +492,8 @@ final class FormAutofillBridge: NSObject, WKScriptMessageHandler {
             }, true);
         })();
         """
-        return WKUserScript(source: source, injectionTime: .atDocumentEnd, forMainFrameOnly: false)
+        return WKUserScript(source: source, injectionTime: .atDocumentEnd, forMainFrameOnly: forManager,
+                            in: forManager ? managerContentWorld : .page)
     }
 
     // MARK: - WKScriptMessageHandler
@@ -502,12 +518,27 @@ final class FormAutofillBridge: NSObject, WKScriptMessageHandler {
     // MARK: - 原生向页面填充凭据
 
     /// 在网页当前活跃的输入框下方显示可用凭据选项下拉框
-    static func showAutofillOptions(in webView: WKWebView, credentials: [WebCredential]) {
+    static func showAutofillOptions(in webView: WKWebView, credentials: [WebCredential],
+                                    managerTarget: (frame: WKFrameInfo, origin: String)? = nil) {
         struct CredentialOption: Encodable {
             let id: String
             let username: String
             let password: String
         }
+        if let managerTarget {
+            // Check again in WebKit: the frame can navigate after sending the focus message.
+            webView.callAsyncJavaScript("""
+                if (self.origin === origin) {
+                    if (options.length) window.__safarierShowAutofillOptions?.(options);
+                    else window.__safarierDismissAutofillPopup?.();
+                }
+                """, arguments: [
+                    "origin": managerTarget.origin,
+                    "options": credentials.map { ["username": $0.username, "password": $0.password] },
+                ], in: managerTarget.frame, in: managerContentWorld, completionHandler: nil)
+            return
+        }
+
         let options = credentials.map { CredentialOption(id: $0.id.uuidString, username: $0.username, password: $0.password) }
         guard let jsonData = try? JSONEncoder().encode(options),
               let jsonString = String(data: jsonData, encoding: .utf8) else { return }
@@ -520,8 +551,25 @@ final class FormAutofillBridge: NSObject, WKScriptMessageHandler {
         webView.evaluateJavaScript(script, completionHandler: nil)
     }
 
+    private static func origin(scheme: String?, host: String?, port: Int?) -> String? {
+        guard let scheme = scheme?.lowercased(), scheme == "http" || scheme == "https",
+              let host = host?.lowercased(), !host.isEmpty else { return nil }
+        let authority = host.contains(":") && !host.hasPrefix("[") ? "[\(host)]" : host
+        let defaultPort = scheme == "https" ? 443 : 80
+        let suffix = port.flatMap { $0 == defaultPort ? nil : ":\($0)" } ?? ""
+        return "\(scheme)://\(authority)\(suffix)"
+    }
+
+    static func origin(of url: URL?) -> String? {
+        origin(scheme: url?.scheme, host: url?.host, port: url?.port)
+    }
+
+    static func origin(of frame: WKSecurityOrigin) -> String? {
+        origin(scheme: frame.protocol, host: frame.host, port: frame.port == 0 ? nil : frame.port)
+    }
+
     /// 自动填写账号密码并触发 DOM input/change 事件以适配现代前端框架 (React/Vue/Angular等)
-    static func fillCredentials(in webView: WKWebView, credential: WebCredential, completion: (@MainActor (Bool) -> Void)? = nil) {
+    static func fillCredentials(in webView: WKWebView, credential: WebCredential, exactOrigin: Bool = false, completion: (@MainActor (Bool) -> Void)? = nil) {
         guard let userJSON = try? String(data: JSONEncoder().encode(credential.username), encoding: .utf8),
               let passJSON = try? String(data: JSONEncoder().encode(credential.password), encoding: .utf8) else {
             completion?(false)
@@ -603,6 +651,15 @@ final class FormAutofillBridge: NSObject, WKScriptMessageHandler {
         })();
         """
 
+        if exactOrigin {
+            webView.callAsyncJavaScript(
+                "if (self.origin !== origin) return false; return \(script)",
+                arguments: ["origin": credential.domain], in: nil, in: managerContentWorld
+            ) { result in
+                completion?((try? result.get()) as? Bool ?? false)
+            }
+            return
+        }
         webView.evaluateJavaScript(script) { result, _ in
             let filled = (result as? Bool) ?? false
             completion?(filled)

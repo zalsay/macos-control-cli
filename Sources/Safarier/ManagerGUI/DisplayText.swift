@@ -170,6 +170,8 @@ enum DisplayText {
     /// 错误说明。订阅解析错误里可能带着整行链接（含密码），这里只显示协议名。
     static func describe(_ error: Error) -> String {
         switch error {
+        case CustomBrowserPageValidationError.conflictingOutbound:
+            return "本机代理、独立代理和订阅节点只能选一个。"
         case let error as ProfileValidationError:
             switch error {
             case .emptyName: return "名称不能为空。"

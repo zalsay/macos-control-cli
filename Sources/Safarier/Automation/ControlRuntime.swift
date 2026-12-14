@@ -1,14 +1,12 @@
 import Darwin
 import Dispatch
 import Foundation
-import CryptoKit
-import SafarierControlSupport
 import SafarierCore
 
-/// Private socket transport. The peer proof is from the connected kernel socket,
-/// and never grants authority to signal or select a process.
-// The pinned directory descriptor and its identity never change after init;
-// operations use independent local buffers and verify the path on each use.
+/// Private endpoint lifecycle and framed stream IO. The lifetime lock keeps
+/// cooperating listeners exclusive; caller admission lives at the service entry.
+// The pinned directory descriptor is immutable after init. Filesystem checks
+// apply to endpoint selection and lifecycle, not in-flight frames.
 final class ControlRuntime: @unchecked Sendable {
     enum Failure: Error { case unsafe, disconnected, protocolError, indeterminate, cleanupUnconfirmed }
     struct SocketIdentity: Equatable, Sendable {
@@ -26,12 +24,6 @@ final class ControlRuntime: @unchecked Sendable {
             mode = UInt32(truncatingIfNeeded: value.st_mode)
             birthSeconds = Int64(value.st_birthtimespec.tv_sec)
             birthNanoseconds = Int64(value.st_birthtimespec.tv_nsec)
-        }
-
-        fileprivate init(device: UInt64, inode: UInt64, owner: UInt32, mode: UInt32,
-                         birthSeconds: Int64, birthNanoseconds: Int64) {
-            self.device = device; self.inode = inode; self.owner = owner; self.mode = mode
-            self.birthSeconds = birthSeconds; self.birthNanoseconds = birthNanoseconds
         }
     }
     enum StartupSocketState: Sendable {
@@ -84,8 +76,6 @@ final class ControlRuntime: @unchecked Sendable {
     private let device: dev_t
     private let inode: ino_t
     private static let socketName = "control.sock"
-    private static let ownershipName = ".control.socket-owner"
-    private static let ownershipRecordLimit = 256
 
     init(path: String, create: Bool) throws {
         guard path.hasPrefix("/"), !path.hasSuffix("/"), !path.utf8.contains(0) else { throw Failure.unsafe }
@@ -230,18 +220,24 @@ final class ControlRuntime: @unchecked Sendable {
         return .refused(identity(after))
     }
 
-    /// Call only while holding the runtime lock. A refused connect is stale
-    /// only when the durable owner record proves that this exact socket inode
-    /// was created by a prior lock-owning daemon. Untracked/legacy sockets are
-    /// never unlinked automatically.
+    /// Each supported daemon holds this private directory lock for the whole
+    /// listener lifetime. Confirm refusal against the same live filesystem
+    /// entry instead of comparing an on-disk device number from a past boot.
+    /// This is not evidence about a same-UID process ignoring that lock.
     func startupSocketState(lockedBy lock: StartupLock) throws -> StartupSocketState {
         try validateStartupLock(lock)
         switch try probeSocket(lockedBy: lock) {
         case .absent: return .absent
         case .connected: return .active
         case .refused(let observed):
-            guard try readOwnershipRecord() == observed else { throw Failure.unsafe }
-            return .stale(observed)
+            Thread.sleep(forTimeInterval: 0.05)
+            switch try probeSocket(lockedBy: lock) {
+            case .absent: return .absent
+            case .connected: return .active
+            case .refused(let confirmed):
+                guard confirmed == observed else { throw Failure.unsafe }
+                return .stale(confirmed)
+            }
         }
     }
 
@@ -254,67 +250,9 @@ final class ControlRuntime: @unchecked Sendable {
         }
     }
 
-    private func readOwnershipRecord() throws -> SocketIdentity? {
-        try validateRoot()
-        let fd = openat(directory, Self.ownershipName, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
-        if fd < 0 {
-            guard errno == ENOENT else { throw Failure.unsafe }
-            return nil
-        }
-        defer { close(fd) }
-        var held = stat(), named = stat()
-        guard fstat(fd, &held) == 0, fstatat(directory, Self.ownershipName, &named, AT_SYMLINK_NOFOLLOW) == 0,
-              Self.same(held, named), (held.st_mode & S_IFMT) == S_IFREG,
-              held.st_uid == geteuid(), held.st_mode & 0o7777 == 0o600,
-              held.st_nlink == 1, held.st_size > 0, held.st_size <= off_t(Self.ownershipRecordLimit) else { throw Failure.unsafe }
-        var bytes = [UInt8](repeating: 0, count: Int(held.st_size) + 1)
-        let count = bytes.withUnsafeMutableBytes { raw in pread(fd, raw.baseAddress!, raw.count, 0) }
-        guard count == held.st_size else { throw Failure.unsafe }
-        try validateRoot()
-        var after = stat()
-        guard fstatat(directory, Self.ownershipName, &after, AT_SYMLINK_NOFOLLOW) == 0,
-              Self.same(held, after) else { throw Failure.unsafe }
-        guard let text = String(bytes: bytes.prefix(Int(count)), encoding: .utf8) else { throw Failure.unsafe }
-        let fields = text.split(separator: "\n", omittingEmptySubsequences: false)
-        guard fields.count == 8, fields[0] == "1", fields[7].isEmpty,
-              let device = UInt64(fields[1]), let inode = UInt64(fields[2]),
-              let owner = UInt32(fields[3]), let mode = UInt32(fields[4]),
-              let birthSeconds = Int64(fields[5]), let birthNanoseconds = Int64(fields[6]),
-              birthSeconds > 0, birthNanoseconds >= 0, birthNanoseconds < 1_000_000_000 else { throw Failure.unsafe }
-        return SocketIdentity(device: device, inode: inode, owner: owner, mode: mode,
-                              birthSeconds: birthSeconds, birthNanoseconds: birthNanoseconds)
-    }
-
-    private func writeOwnershipRecord(_ pin: SocketIdentity, lockedBy lock: StartupLock) throws {
-        try validateStartupLock(lock)
-        let fd = openat(directory, Self.ownershipName, O_WRONLY | O_CREAT | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK, 0o600)
-        guard fd >= 0 else { throw Failure.unsafe }
-        defer { close(fd) }
-        var held = stat(), named = stat()
-        guard fstat(fd, &held) == 0, fstatat(directory, Self.ownershipName, &named, AT_SYMLINK_NOFOLLOW) == 0,
-              Self.same(held, named), (held.st_mode & S_IFMT) == S_IFREG,
-              held.st_uid == geteuid(), held.st_mode & 0o7777 == 0o600, held.st_nlink == 1,
-              held.st_size <= off_t(Self.ownershipRecordLimit) else { throw Failure.unsafe }
-        let text = "1\n\(pin.device)\n\(pin.inode)\n\(pin.owner)\n\(pin.mode)\n\(pin.birthSeconds)\n\(pin.birthNanoseconds)\n"
-        let bytes = Array(text.utf8)
-        guard bytes.count <= Self.ownershipRecordLimit, ftruncate(fd, 0) == 0 else { throw Failure.unsafe }
-        var offset = 0
-        while offset < bytes.count {
-            let written = bytes.withUnsafeBytes { raw in pwrite(fd, raw.baseAddress!.advanced(by: offset), bytes.count - offset, off_t(offset)) }
-            if written < 0 && errno == EINTR { continue }
-            guard written > 0 else { throw Failure.unsafe }
-            offset += written
-        }
-        guard fsync(fd) == 0, fstat(fd, &held) == 0,
-              fstatat(directory, Self.ownershipName, &named, AT_SYMLINK_NOFOLLOW) == 0,
-              Self.same(held, named), held.st_size == off_t(bytes.count) else { throw Failure.unsafe }
-        try validateStartupLock(lock)
-    }
-
     func removeStaleSocket(_ expected: SocketIdentity, lockedBy lock: StartupLock) throws {
         try validateStartupLock(lock)
-        guard case .stale(let observed) = try startupSocketState(lockedBy: lock), observed == expected,
-              try readOwnershipRecord() == expected else { throw Failure.unsafe }
+        guard case .stale(let observed) = try startupSocketState(lockedBy: lock), observed == expected else { throw Failure.unsafe }
         let current = try socketStat()
         guard identity(current) == expected else { throw Failure.unsafe }
         // All Safarier writers serialize on the private runtime directory lock,
@@ -368,8 +306,6 @@ final class ControlRuntime: @unchecked Sendable {
             let pinned = try socketStat()
             guard created.st_dev == pinned.st_dev, created.st_ino == pinned.st_ino else { throw Failure.unsafe }
             try validateStartupLock(lock)
-            try writeOwnershipRecord(identity(pinned), lockedBy: lock)
-            try validateStartupLock(lock)
             guard listen(fd, 8) == 0 else { throw Failure.unsafe }
             return (fd, pinned)
         } catch {
@@ -380,6 +316,8 @@ final class ControlRuntime: @unchecked Sendable {
             throw error
         }
     }
+    /// Route selection checks the current endpoint once at connection time.
+    /// Frame IO below does not re-inspect the path or decide caller admission.
     func connectSocket() throws -> (Int32, stat) {
         try validateRoot()
         let before = try socketStat(); let fd = try newSocket()
@@ -430,14 +368,6 @@ final class ControlRuntime: @unchecked Sendable {
         return unlinkat(directory, Self.socketName, 0) == 0
     }
 
-    static func peer(_ fd: Int32) throws -> CSControlPeer {
-        var proof = CSControlPeer()
-        guard cs_control_verify_peer(fd, &proof) == 1 else { throw Failure.unsafe }
-        return proof
-    }
-    static func samePeer(_ a: CSControlPeer, _ b: CSControlPeer) -> Bool {
-        var x = a, y = b; return cs_control_peer_equal(&x, &y) == 1
-    }
     static func nativePoint(x: Double, y: Double, viewport: AutomationViewport) -> ViewportPoint? {
         guard x.isFinite, y.isFinite, x >= 0, y >= 0,
               x < Double(viewport.pixelWidth), y < Double(viewport.pixelHeight),
@@ -445,12 +375,6 @@ final class ControlRuntime: @unchecked Sendable {
               viewport.scaleX > 0, viewport.scaleY > 0 else { return nil }
         let point = ViewportPoint(x: x / viewport.scaleX, y: y / viewport.scaleY)
         return viewport.contains(point) ? point : nil
-    }
-    static func setTimeout(_ fd: Int32, seconds: Int) throws {
-        var timeout = timeval(tv_sec: seconds, tv_usec: 0)
-        let size = socklen_t(MemoryLayout.size(ofValue: timeout))
-        guard setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, size) == 0,
-              setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, size) == 0 else { throw Failure.unsafe }
     }
     private static func frameDeadline(seconds: Int) throws -> UInt64 {
         guard seconds > 0, seconds <= Int(AutomationLimits.generationSeconds) else { throw Failure.unsafe }
@@ -464,11 +388,23 @@ final class ControlRuntime: @unchecked Sendable {
             let now = DispatchTime.now().uptimeNanoseconds
             guard now < deadline else { throw Failure.disconnected }
             let remaining = deadline - now
-            let microseconds = (remaining + 999) / 1_000
-            var timeout = timeval(tv_sec: Int(microseconds / 1_000_000), tv_usec: Int32(microseconds % 1_000_000))
-            let option = writing ? SO_SNDTIMEO : SO_RCVTIMEO
-            guard setsockopt(fd, SOL_SOCKET, option, &timeout, socklen_t(MemoryLayout.size(ofValue: timeout))) == 0 else { throw Failure.unsafe }
-            let n = writing ? Darwin.send(fd, bytes.baseAddress!.advanced(by: offset), bytes.count - offset, 0) : Darwin.recv(fd, bytes.baseAddress!.advanced(by: offset), bytes.count - offset, 0)
+            let n: Int
+            if writing {
+                let microseconds = (remaining + 999) / 1_000
+                var timeout = timeval(tv_sec: Int(microseconds / 1_000_000), tv_usec: Int32(microseconds % 1_000_000))
+                guard setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout.size(ofValue: timeout))) == 0 else { throw Failure.unsafe }
+                n = Darwin.send(fd, bytes.baseAddress!.advanced(by: offset), bytes.count - offset, 0)
+            } else {
+                // Darwin can reject SO_RCVTIMEO after peer close while a complete
+                // final frame is still queued. A hangup is not EOF until recv drains it.
+                let milliseconds = Int32(clamping: (remaining + 999_999) / 1_000_000)
+                var item = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+                let ready = Darwin.poll(&item, 1, milliseconds)
+                if ready < 0 && errno == EINTR { continue }
+                guard ready > 0 else { throw Failure.disconnected }
+                n = Darwin.recv(fd, bytes.baseAddress!.advanced(by: offset), bytes.count - offset, MSG_DONTWAIT)
+                if n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK) { continue }
+            }
             if n < 0 && errno == EINTR { continue }
             guard n > 0, DispatchTime.now().uptimeNanoseconds < deadline else { throw Failure.disconnected }
             offset += n
@@ -490,64 +426,39 @@ final class ControlRuntime: @unchecked Sendable {
         return Data(payload)
     }
 
-    /// The hello contains only fresh opaque nonces; no command crosses the
-    /// socket until both ends have authenticated their actual kernel peer.
-    /// This binds a handshake to the selected application path; it is not a
-    /// boot nonce, process identity, signature proof, or routing authority.
-    static func applicationInstance(_ path: String) -> UUID {
-        let canonical = URL(fileURLWithPath: path, isDirectory: true).resolvingSymlinksInPath().standardizedFileURL.path
-        let bytes = Array(SHA256.hash(data: Data(canonical.utf8)).prefix(16))
-        return UUID(uuid: (bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7], bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]))
-    }
+    /// Framed request/reply and delivery acknowledgements. The caller and
+    /// service entry points decide who may use this connected stream.
     static func clientExchange(_ fd: Int32, request: ControlRequest, instance: UUID,
-                               expectedPeerPID: Int32? = nil,
-                               validatePath: () throws -> Void, validateReply: (Data) throws -> Void) throws -> Data {
-        try setTimeout(fd, seconds: Int(AutomationLimits.actionSeconds))
+                               validateReply: (Data) throws -> Void) throws -> Data {
         let hello = try ControlProtocol.encodeHello(ControlHello(nonce: UUID(), instance: instance))
         try sendFrame(fd, hello)
         let acknowledgement = try receiveFrame(fd)
         guard try ControlProtocol.decodeHello(acknowledgement) == ControlProtocol.decodeHello(hello) else { throw Failure.protocolError }
-        let originalPeer = try peer(fd)
-        if let expectedPeerPID, originalPeer.pid != expectedPeerPID { throw Failure.unsafe }
-        try validatePath()
         let command = try ControlProtocol.encodeRequest(request)
         do {
             try sendFrame(fd, command)
             let reply = try receiveFrame(fd, timeoutSeconds: Int(AutomationLimits.generationSeconds))
-            guard samePeer(originalPeer, try peer(fd)) else { throw Failure.unsafe }
-            try validatePath()
             try validateReply(reply)
             try sendFrame(fd, hello)
             let finalAcknowledgement = try receiveFrame(fd)
             guard try ControlProtocol.decodeHello(finalAcknowledgement) == ControlProtocol.decodeHello(hello) else { throw Failure.protocolError }
-            guard samePeer(originalPeer, try peer(fd)) else { throw Failure.unsafe }
-            try validatePath()
-            // Keep the client alive until the server has sent its final ACK.
-            try sendFrame(fd, hello)
             return reply
         } catch { throw Failure.indeterminate }
     }
 
-    static func serverReceive(_ fd: Int32, instance: UUID) throws -> (ControlRequest, CSControlPeer, Data) {
-        try setTimeout(fd, seconds: Int(AutomationLimits.actionSeconds))
-        let hello = try receiveFrame(fd)
-        guard try ControlProtocol.decodeHello(hello).instance == instance else { throw Failure.protocolError }
-        let originalPeer = try peer(fd)
-        try sendFrame(fd, hello)
+    static func serverReceive(_ fd: Int32) throws -> (ControlRequest, ControlHello) {
+        let frame = try receiveFrame(fd)
+        let hello = try ControlProtocol.decodeHello(frame)
+        try sendFrame(fd, frame)
         let request = try ControlProtocol.decodeRequest(receiveFrame(fd))
-        guard samePeer(originalPeer, try peer(fd)) else { throw Failure.unsafe }
-        return (request, originalPeer, hello)
+        return (request, hello)
     }
 
-    static func serverReply(_ fd: Int32, reply: Data, peer originalPeer: CSControlPeer, hello: Data) throws {
-        guard samePeer(originalPeer, try peer(fd)) else { throw Failure.unsafe }
+    static func serverReply(_ fd: Int32, reply: Data, hello: ControlHello) throws {
         try sendFrame(fd, reply)
-        try setTimeout(fd, seconds: Int(AutomationLimits.actionSeconds))
         let acknowledgement = try receiveFrame(fd)
-        guard try ControlProtocol.decodeHello(acknowledgement) == ControlProtocol.decodeHello(hello),
-              samePeer(originalPeer, try peer(fd)) else { throw Failure.unsafe }
-        try sendFrame(fd, hello)
-        let release = try receiveFrame(fd)
-        guard try ControlProtocol.decodeHello(release) == ControlProtocol.decodeHello(hello) else { throw Failure.protocolError }
+        guard try ControlProtocol.decodeHello(acknowledgement) == hello else { throw Failure.protocolError }
+        // The client waits for this echo, so no final write races its close.
+        try sendFrame(fd, acknowledgement)
     }
 }

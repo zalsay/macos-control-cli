@@ -100,7 +100,7 @@ static BIError static_code(const char *path, uint64_t deadline, void *context) {
     OSStatus status=SecStaticCodeCreateWithPath(url,kSecCSDefaultFlags,&code);
     if (!valid_deadline(deadline)) {result=BI_EXPIRED;goto done;}
     if(status!=errSecSuccess || !code) goto done;
-    #if defined(SAFARIER_BOUND_LOCAL_CANDIDATE) && defined(SAFARIER_INTERNAL_TEST_APP)
+    #if defined(SAFARIER_BOUND_LOCAL_CANDIDATE) && (defined(SAFARIER_INTERNAL_TEST_APP) || defined(SAFARIER_BOUND_LOCAL_RELEASE))
     /* Security can resolve a Contents/MacOS path to its enclosing bundle.
        Runtime identity pins validate executable code, not the resource seal. */
     const SecCSFlags validation_flags=kSecCSDoNotValidateResources;

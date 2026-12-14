@@ -349,6 +349,7 @@ struct SubscriptionEditorView: View {
         ZStack {
             VisualEffectBackground(material: .hudWindow, blendingMode: .behindWindow)
             contentBackground
+            AmbientLiquidBackdrop()
 
             VStack(spacing: 0) {
                 // 头部
@@ -459,8 +460,10 @@ struct SubscriptionEditorView: View {
 
                     Spacer(minLength: 0)
 
-                    Button("取消", role: .cancel) { dismiss() }
-                        .keyboardShortcut(.cancelAction)
+                    LiquidGlassButton(title: "取消", systemImage: nil, variant: .regular, size: .regular) {
+                        dismiss()
+                    }
+                    .keyboardShortcut(.cancelAction)
 
                     LiquidGlassButton(title: "添加订阅", systemImage: "plus", variant: .prominent, size: .regular) {
                         submit()

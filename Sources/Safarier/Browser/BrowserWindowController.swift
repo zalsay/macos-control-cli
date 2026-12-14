@@ -197,7 +197,10 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
     private static let zoomLevels: [CGFloat] = [0.5, 0.75, 0.85, 1, 1.15, 1.25, 1.5, 1.75, 2, 2.5, 3]
 
     unowned let session: BrowserSession
-    let window: NSWindow
+    private let nativeWindow: NonActivatingBrowserWindow?
+    // The standalone Runner owns its NSWindow. Embedded tabs use the Manager host.
+    var window: NSWindow { nativeWindow! }
+    var presentationWindow: NSWindow? { nativeWindow ?? webView.window }
     let webView: BrowserWebView
     /// 网页打开的视图（window.open、target=_blank、右键新标签 / 新窗口）：由 WebKit 载入，不显示起始页、不抢地址栏焦点。
     let isPopup: Bool
@@ -263,7 +266,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
               let navigation = pageRetry.activeNavigation as? WKNavigation,
               pageRetry.matchesActive(ticket, navigation: navigation), let url = pageRetry.originalURL,
               controllerPolicy == .interactive, webView.navigationDelegate === self,
-              webView.window === window else { return }
+              hasNavigationHost else { return }
         cancelPageRetry()
         webView.stopLoading()
         targetURL = nil
@@ -280,7 +283,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
             do { try await Task.sleep(nanoseconds: UInt64(ticket.delay * 1_000_000_000)) } catch { return }
             guard let self, !Task.isCancelled, self.pageRetry.isPending(ticket) else { return }
             guard self.controllerPolicy == .interactive, self.webView.navigationDelegate === self,
-                  self.webView.window === self.window else { self.cancelPageRetry(); return }
+                  self.hasNavigationHost else { self.cancelPageRetry(); return }
             guard !self.webView.isLoading else { self.cancelPageRetry(); return }
             let dispatchTime = self.retryNow
             guard self.pageRetry.mayDispatch(ticket, now: dispatchTime),
@@ -304,6 +307,13 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
     private let findBar = FindBar()
     private let startPage: StartPageView
     private let content = NSStackView()
+    let browserContent = NSView()
+    let embeddedToolbar = NSView()
+    private var embeddedToolbarButtons: [NSToolbarItem.Identifier: NSButton] = [:]
+    private var sharePicker: NSSharingServicePicker?
+    var tabTitle = "起始页面"
+    private(set) var tabIcon: NSImage?
+    private(set) var passwordSavePrompt: WebCredential?
     private var observations: [NSKeyValueObservation] = []
     private var downloadsPopover: NSPopover?
     private var bookmarksPopover: NSPopover?
@@ -420,17 +430,27 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         self.isPopup = isPopup
         addressBar = AddressBar(isPrivate: session.isPrivate)
         startPage = StartPageView(profile: session.profile, accent: session.accent, details: session.startPageDetails)
-        let rect = NSRect(origin: .zero, size: contentSize)
-        let style: NSWindow.StyleMask = [.titled, .closable, .miniaturizable, .resizable]
-        let browserWindow = NonActivatingBrowserWindow(contentRect: rect, styleMask: style, backing: .buffered, defer: false)
-        browserWindow.setManualInteractionEnabled(!nonActivating)
-        window = browserWindow
+        if session.isEmbedded {
+            nativeWindow = nil
+        } else {
+            let rect = NSRect(origin: .zero, size: contentSize)
+            let style: NSWindow.StyleMask = [.titled, .closable, .miniaturizable, .resizable]
+            let browserWindow = NonActivatingBrowserWindow(contentRect: rect, styleMask: style, backing: .buffered, defer: false)
+            browserWindow.setManualInteractionEnabled(!nonActivating)
+            nativeWindow = browserWindow
+        }
         super.init()
         webView.legacySystemDragPermission = { [weak self] in self?.allowUI(.systemDrag) ?? false }
         webView.setLegacySystemDragBoundaryInstalled(SFRInstallLegacySystemDragBoundary(BrowserWebView.self, nil) == .OK)
-        buildWindow(contentSize: contentSize)
+        buildBrowserContent()
+        if session.isEmbedded { buildEmbeddedToolbar() }
+        else { buildWindow(contentSize: contentSize) }
         observe()
     }
+
+    private var canPresentBrowserUI: Bool { nativeWindow?.manualInteractionEnabled ?? (presentationWindow != nil) }
+
+    private var hasNavigationHost: Bool { session.isEmbedded || webView.window === nativeWindow }
 
     private var controllerPolicy: BrowserExecutionPolicy { session.controllerPolicy(self) }
 
@@ -470,6 +490,12 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         toolbar.centeredItemIdentifiers = [Item.address]
         window.toolbar = toolbar
 
+        window.contentView = browserContent
+        window.setContentSize(contentSize)
+        configureToolbarTranslucency()
+    }
+
+    private func buildBrowserContent() {
         webView.navigationDelegate = self
         webView.uiDelegate = self
 
@@ -489,7 +515,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         // Esc 取消编辑：在打开的网页上时把焦点还给网页。
         addressBar.onCancel = { [weak self] in
             guard let self, self.displayURL != nil else { return }
-            self.window.makeFirstResponder(self.webView)
+            self.presentationWindow?.makeFirstResponder(self.webView)
         }
 
         content.orientation = .vertical
@@ -499,7 +525,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         for view in [findBar, webView] as [NSView] {
             view.widthAnchor.constraint(equalTo: content.widthAnchor).isActive = true
         }
-        let container = NSView(frame: NSRect(origin: .zero, size: contentSize))
+        let container = browserContent
         content.translatesAutoresizingMaskIntoConstraints = false
         startPage.translatesAutoresizingMaskIntoConstraints = false
         container.addSubview(content)
@@ -514,9 +540,6 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
             startPage.topAnchor.constraint(equalTo: webView.topAnchor),
             startPage.bottomAnchor.constraint(equalTo: webView.bottomAnchor),
         ])
-        window.contentView = container
-        window.setContentSize(contentSize)
-        configureToolbarTranslucency()
     }
 
     /// 在统一工具栏容器下挂载微半透明磨砂玻璃材质，与主管理窗口质感及主题色深度统一
@@ -541,8 +564,8 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
             webView.observe(\.isLoading, options: [.new]) { [weak self] _, _ in MainActor.assumeIsolated { self?.updateState() } },
             webView.observe(\.estimatedProgress, options: [.new]) { [weak self] _, _ in MainActor.assumeIsolated { self?.updateState() } },
             webView.observe(\.hasOnlySecureContent, options: [.new]) { [weak self] _, _ in MainActor.assumeIsolated { self?.updateState() } },
-            webView.observe(\.canGoBack, options: [.new]) { [weak self] _, _ in MainActor.assumeIsolated { self?.window.toolbar?.validateVisibleItems() } },
-            webView.observe(\.canGoForward, options: [.new]) { [weak self] _, _ in MainActor.assumeIsolated { self?.window.toolbar?.validateVisibleItems() } },
+            webView.observe(\.canGoBack, options: [.new]) { [weak self] _, _ in MainActor.assumeIsolated { self?.validateBrowserToolbar() } },
+            webView.observe(\.canGoForward, options: [.new]) { [weak self] _, _ in MainActor.assumeIsolated { self?.validateBrowserToolbar() } },
         ]
         NotificationCenter.default.addObserver(self, selector: #selector(handleFaviconUpdate(_:)), name: FaviconService.didUpdateFaviconNotification, object: nil)
     }
@@ -581,39 +604,53 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         addressBar.update(url: url, isLoading: webView.isLoading && !showingHome, progress: webView.estimatedProgress, secure: webView.hasOnlySecureContent)
         updateTitle()
         updateBookmarkStar()
+        validateBrowserToolbar()
         session.tabStateChanged()
     }
 
     /// 标签上显示网页标题；没有标题时显示域名，和 Safari 一样。
     private func updateTitle() {
-        if showingHome {
-            window.title = "起始页面"
-        } else if let title = webView.title, !title.isEmpty {
-            window.title = title
-        } else if let host = (webView.url ?? targetURL)?.host {
-            window.title = host
+        let url = webView.url ?? targetURL
+        let title: String
+        if showingHome || url == nil {
+            title = "起始页面"
+        } else if let pageTitle = webView.title, !pageTitle.isEmpty {
+            title = pageTitle
         } else {
-            let effective = webView.url ?? targetURL
-            window.title = effective == nil ? "起始页面" : (effective?.absoluteString ?? "")
+            title = url?.host ?? url?.absoluteString ?? "起始页面"
         }
+        if tabTitle != title {
+            tabTitle = title
+            if session.isEmbedded { session.objectWillChange.send() }
+        }
+        nativeWindow?.title = title
         updateFavicon()
+    }
+
+    private func setTabIcon(_ image: NSImage?) {
+        guard webView.navigationDelegate === self else { return }
+        nativeWindow?.tab.setFavicon(image)
+        if session.isEmbedded && tabIcon !== image {
+            tabIcon = image
+            session.objectWillChange.send()
+        }
     }
 
     /// 动态更新标签页图标 (Favicon)
     private func updateFavicon() {
         guard !showingHome, let url = displayURL, let host = url.host?.lowercased(), !host.isEmpty else {
-            window.tab.setFavicon(nil)
+            setTabIcon(nil)
             return
         }
 
         if let cached = FaviconService.shared.getFavicon(for: url) {
-            window.tab.setFavicon(cached)
+            setTabIcon(cached)
             return
         }
 
         FaviconService.shared.extractFavicon(from: webView, for: url) { [weak self] image in
             guard let self, self.displayURL?.host?.lowercased() == host else { return }
-            self.window.tab.setFavicon(image)
+            self.setTabIcon(image)
         }
     }
 
@@ -629,7 +666,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
             targetURL = nil
             updateState()
             wantsAddressFocus = true
-            if window.isKeyWindow { focusAddressIfWanted() }
+            if presentationWindow?.isKeyWindow == true { focusAddressIfWanted() }
         }
     }
 
@@ -643,7 +680,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         showingHome = false
         targetURL = url
         loadExplicitPage(url)
-        window.makeFirstResponder(webView)
+        presentationWindow?.makeFirstResponder(webView)
     }
 
     private func find(_ text: String, backwards: Bool) {
@@ -658,15 +695,15 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
 
     private func hideFind() {
         findBar.isHidden = true
-        window.makeFirstResponder(webView)
+        presentationWindow?.makeFirstResponder(webView)
     }
 
     func downloadsChanged() {
-        guard let toolbar = window.toolbar else { return }
-        if !toolbar.items.contains(where: { $0.itemIdentifier == Item.downloads }),
+        if let toolbar = nativeWindow?.toolbar, !toolbar.items.contains(where: { $0.itemIdentifier == Item.downloads }),
            let index = toolbar.items.firstIndex(where: { $0.itemIdentifier == Item.newTab }) {
             toolbar.insertItem(withItemIdentifier: Item.downloads, at: index)
         }
+        embeddedToolbarButtons[Item.downloads]?.isHidden = session.downloads.items.isEmpty
         if let popover = downloadsPopover, popover.isShown {
             popover.contentViewController = session.downloads.makePopoverContent()
         }
@@ -675,7 +712,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
     // MARK: - 菜单 / 工具栏动作
 
     /// 同一窗口里的标签，按标签栏顺序。
-    var tabs: [NSWindow] { window.tabGroup?.windows ?? [window] }
+    var tabs: [NSWindow] { nativeWindow.map { $0.tabGroup?.windows ?? [$0] } ?? [] }
 
     @objc func newWindow(_ sender: Any?) { guard allowUI(.openWindow) else { return }; session.openWindow(url: nil) }
     @objc func newTab(_ sender: Any?) { guard allowUI(.openTab) else { return }; session.openTab(in: self, url: nil) }
@@ -685,6 +722,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
     @objc func focusLocation(_ sender: Any?) { guard allowUI(.unknown) else { return }; addressBar.focus() }
     @objc func closeTab(_ sender: Any?) {
         guard allowUI(.windowClose) else { return }
+        if session.isEmbedded { return session.closeEmbeddedTab(self) }
         if windowShouldClose(window) {
             window.close()
         }
@@ -692,6 +730,10 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
     /// ⌥⌘W：关掉同一窗口里的其它标签。
     @objc func closeOtherTabs(_ sender: Any?) {
         guard allowUI(.windowClose) else { return }
+        if session.isEmbedded {
+            for controller in session.openControllers where controller !== self { session.closeEmbeddedTab(controller) }
+            return
+        }
         for tab in tabs where tab !== window {
             if let controller = tab.delegate as? BrowserWindowController {
                 if controller.windowShouldClose(tab) { tab.close() }
@@ -704,7 +746,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
     private var isPerformingCloseWindow = false
 
     @objc func closeWindow(_ sender: Any?) {
-        guard !isPerformingCloseWindow else { return }
+        guard !session.isEmbedded, !isPerformingCloseWindow else { return }
         guard allowUI(.windowClose) else { return }
         isPerformingCloseWindow = true
         defer { isPerformingCloseWindow = false }
@@ -725,7 +767,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
     /// ⌘S：把当前页面（DOM）存成 .html。
     @objc func savePageAs(_ sender: Any?) {
         guard allowUI(.save) else { return }
-        guard let url = displayURL else { return }
+        guard let url = displayURL, let window = presentationWindow else { return }
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.html]
         panel.nameFieldStringValue = Self.fileName(title: webView.title, url: url, extension: "html")
@@ -741,7 +783,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
     /// 导出为 PDF…：整页（不只是可见区域）。
     @objc func exportPDF(_ sender: Any?) {
         guard allowUI(.save) else { return }
-        guard let url = displayURL else { return }
+        guard let url = displayURL, let window = presentationWindow else { return }
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.pdf]
         panel.nameFieldStringValue = Self.fileName(title: webView.title, url: url, extension: "pdf")
@@ -762,12 +804,12 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
     }
 
     private func presentError(_ error: Error) {
-        guard allowUI(.unknown) else { return }
+        guard allowUI(.unknown), let window = presentationWindow else { return }
         NSAlert(error: error).beginSheetModal(for: window)
     }
 
     @objc func printPage(_ sender: Any?) {
-        guard allowUI(.printPage) else { return }
+        guard allowUI(.printPage), let window = presentationWindow else { return }
         let operation = webView.printOperation(with: NSPrintInfo.shared)
         operation.view?.frame = webView.bounds
         operation.runModal(for: window, delegate: nil, didRun: nil, contextInfo: nil)
@@ -775,7 +817,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
     @objc func showFind(_ sender: Any?) {
         guard allowUI(.unknown) else { return }
         findBar.isHidden = false
-        window.makeFirstResponder(findBar.searchField)
+        presentationWindow?.makeFirstResponder(findBar.searchField)
     }
     @objc func findNextMatch(_ sender: Any?) { findBar.isHidden ? showFind(sender) : findBar.findNext() }
     @objc func findPreviousMatch(_ sender: Any?) { findBar.isHidden ? showFind(sender) : findBar.findPrevious() }
@@ -897,7 +939,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         let started = WebViewSPI.mainResourceData(of: webView) { [weak self] data in
             guard let self else { return }
             if let data, !data.isEmpty {
-                self.session.showSource(PageSourceWindowController.decode(data), title: title, url: url, relativeTo: self.window)
+                self.session.showSource(PageSourceWindowController.decode(data), title: title, url: url, relativeTo: self.presentationWindow)
             } else {
                 self.showSourceFromDOM(title: title, url: url)
             }
@@ -908,14 +950,14 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
     private func showSourceFromDOM(title: String, url: URL) {
         webView.documentHTML { [weak self] html in
             guard let self, let html else { return NSSound.beep() }
-            self.session.showSource(html, title: title, url: url, relativeTo: self.window)
+            self.session.showSource(html, title: title, url: url, relativeTo: self.presentationWindow)
         }
     }
 
     // MARK: 窗口与标签
 
-    @objc func cycleWindowsForward(_ sender: Any?) { session.cycleWindows(forward: true) }
-    @objc func cycleWindowsBackward(_ sender: Any?) { session.cycleWindows(forward: false) }
+    @objc func cycleWindowsForward(_ sender: Any?) { if !session.isEmbedded { session.cycleWindows(forward: true) } }
+    @objc func cycleWindowsBackward(_ sender: Any?) { if !session.isEmbedded { session.cycleWindows(forward: false) } }
 
     /// 复制标签页：在当前窗口新开一个标签，打开同一个网址。
     @objc func duplicateTab(_ sender: Any?) { guard allowUI(.openTab) else { return }; session.openTab(in: self, url: displayURL) }
@@ -928,10 +970,23 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
 
     func selectTab(number: Int) {
         guard allowUI(.cycleWindow) else { return }
+        if session.isEmbedded {
+            if let tab = Self.tab(number: number, in: session.openControllers) { session.selectEmbeddedTab(tab) }
+            return
+        }
         let tabs = tabs
         guard let target = Self.tab(number: number, in: tabs) else { return }
         window.tabGroup?.selectedWindow = target
         target.makeKeyAndOrderFront(nil)
+    }
+
+    @objc func previousEmbeddedTab(_ sender: Any?) { stepEmbeddedTab(-1) }
+    @objc func nextEmbeddedTab(_ sender: Any?) { stepEmbeddedTab(1) }
+
+    private func stepEmbeddedTab(_ offset: Int) {
+        let tabs = session.openControllers
+        guard let index = tabs.firstIndex(where: { $0 === self }) else { return }
+        session.selectEmbeddedTab(tabs[(index + offset + tabs.count) % tabs.count])
     }
 
     static func tab<T>(number: Int, in tabs: [T]) -> T? {
@@ -939,7 +994,11 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         return number >= 1 && number <= tabs.count ? tabs[number - 1] : nil
     }
 
-    @objc private func showTabOverview(_ sender: Any?) { guard allowUI(.unknown) else { return }; window.toggleTabOverview(sender) }
+    @objc func showTabOverview(_ sender: Any?) {
+        guard allowUI(.unknown) else { return }
+        if session.isEmbedded { session.showsEmbeddedTabOverview.toggle() }
+        else { window.toggleTabOverview(sender) }
+    }
 
     /// ⌥⌘L：显示 / 收起下载列表。
     @objc func toggleDownloads(_ sender: Any?) {
@@ -959,7 +1018,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         popover.contentViewController = session.downloads.makePopoverContent()
         if let view = sender as? NSView {
             popover.show(relativeTo: view.bounds, of: view, preferredEdge: .minY)
-        } else if let item = window.toolbar?.items.first(where: { $0.itemIdentifier == Item.downloads }) {
+        } else if let item = nativeWindow?.toolbar?.items.first(where: { $0.itemIdentifier == Item.downloads }) {
             popover.show(relativeTo: item)
         } else {
             popover.show(relativeTo: addressBar.bounds, of: addressBar, preferredEdge: .minY)
@@ -982,9 +1041,9 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
              #selector(showFind(_:)), #selector(findNextMatch(_:)), #selector(findPreviousMatch(_:)), #selector(duplicateTab(_:)):
             return displayURL != nil
         case #selector(goHome(_:)): return displayURL != nil || session.profile.startURL != nil
-        case #selector(closeOtherTabs(_:)): return tabs.count > 1
+        case #selector(closeOtherTabs(_:)): return session.isEmbedded ? session.openControllers.count > 1 : tabs.count > 1
         case #selector(reopenClosedTab(_:)): return !session.closedTabURLs.isEmpty
-        case #selector(selectTabByNumber(_:)): return Self.tab(number: item.tag, in: tabs) != nil
+        case #selector(selectTabByNumber(_:)): return session.isEmbedded ? Self.tab(number: item.tag, in: session.openControllers) != nil : Self.tab(number: item.tag, in: tabs) != nil
         case #selector(showWebInspector(_:)), #selector(showJavaScriptConsole(_:)): return displayURL != nil && WebViewSPI.hasInspector(webView)
         case #selector(toggleInspectable(_:)): return session.validateMenuItem(item)
         case #selector(autofillCurrentPage(_:)): return displayURL != nil
@@ -996,7 +1055,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
     /// ⌘← / ⌘→ / ⌥← / ⌥→ 在地址栏、查找栏里是移到行首 / 行尾 / 上一词：这时让菜单不接，按键交给文本框。
     private func arrowKeyWhileEditing(_ item: NSMenuItem) -> Bool {
         guard [BrowserMenu.leftArrow, BrowserMenu.rightArrow].contains(item.keyEquivalent) else { return false }
-        guard let responder = window.firstResponder else { return false }
+        guard let responder = presentationWindow?.firstResponder else { return false }
         return responder is NSText || responder is NSTextField || responder is NSTextView
     }
 
@@ -1011,8 +1070,13 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
 
     // MARK: - NSToolbarDelegate
 
+    private static let toolbarOrder: [NSToolbarItem.Identifier] = [
+        Item.profile, Item.back, Item.forward, .flexibleSpace, Item.address, .flexibleSpace,
+        Item.autofill, Item.bookmarks, Item.bookmarksList, Item.share, Item.newTab, Item.tabOverview,
+    ]
+
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [Item.profile, Item.back, Item.forward, .flexibleSpace, Item.address, .flexibleSpace, Item.autofill, Item.bookmarks, Item.bookmarksList, Item.share, Item.newTab, Item.tabOverview]
+        Self.toolbarOrder
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
@@ -1020,6 +1084,10 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
     }
 
     func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier identifier: NSToolbarItem.Identifier, willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
+        makeToolbarItem(identifier)
+    }
+
+    private func makeToolbarItem(_ identifier: NSToolbarItem.Identifier) -> NSToolbarItem? {
         switch identifier {
         case Item.profile:
             let item = NSToolbarItem(itemIdentifier: identifier)
@@ -1042,18 +1110,21 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
             item.toolTip = "自动填充与密码 (⌥⌘F)"
             return item
         case Item.bookmarks:
-            guard controllerPolicy == .interactive, session.bookmarkWorkspace != nil else { return nil }
+            guard controllerPolicy == .interactive, session.bookmarkStore != nil else { return nil }
             let item = button(identifier, symbol: "star", label: "添加书签", action: #selector(addBookmark(_:)))
             item.toolTip = "添加或修改书签 (⌘D)"
             return item
         case Item.bookmarksList:
-            guard controllerPolicy == .interactive, session.bookmarkWorkspace != nil else { return nil }
+            guard controllerPolicy == .interactive, session.bookmarkStore != nil else { return nil }
             let item = button(identifier, symbol: "books.vertical", label: "收藏夹", action: #selector(showBookmarksList(_:)))
             item.toolTip = "打开收藏夹列表 (⌥⌘B)"
             return item
         case Item.share:
             // Suppress the control during construction without reporting a share request.
             guard controllerPolicy == .interactive else { return nil }
+            if session.isEmbedded {
+                return button(identifier, symbol: "square.and.arrow.up", label: "共享", action: #selector(shareEmbeddedPage(_:)))
+            }
             let item = NSSharingServicePickerToolbarItem(itemIdentifier: identifier)
             item.delegate = self
             item.label = "共享"
@@ -1081,14 +1152,84 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         return item
     }
 
+    private func buildEmbeddedToolbar() {
+        let leading = NSStackView()
+        let trailing = NSStackView()
+        for stack in [leading, trailing] {
+            stack.orientation = .horizontal
+            stack.alignment = .centerY
+            stack.spacing = 5
+        }
+        var group = leading
+        for identifier in Self.toolbarOrder where identifier != .flexibleSpace {
+            if identifier == Item.address {
+                group = trailing
+                continue
+            }
+            if identifier == Item.newTab, let downloads = makeToolbarItem(Item.downloads) {
+                addEmbeddedButton(downloads, to: group)
+            }
+            guard let item = makeToolbarItem(identifier) else { continue }
+            if let view = item.view, identifier == Item.profile { group.addArrangedSubview(view) }
+            else { addEmbeddedButton(item, to: group) }
+        }
+        for view in [leading, addressBar, trailing] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            embeddedToolbar.addSubview(view)
+        }
+        let center = addressBar.centerXAnchor.constraint(equalTo: embeddedToolbar.centerXAnchor, constant: -38)
+        center.priority = .defaultHigh
+        NSLayoutConstraint.activate([
+            leading.leadingAnchor.constraint(equalTo: embeddedToolbar.leadingAnchor, constant: 6),
+            leading.centerYAnchor.constraint(equalTo: embeddedToolbar.centerYAnchor),
+            trailing.trailingAnchor.constraint(equalTo: embeddedToolbar.trailingAnchor, constant: -8),
+            trailing.centerYAnchor.constraint(equalTo: embeddedToolbar.centerYAnchor),
+            addressBar.leadingAnchor.constraint(greaterThanOrEqualTo: leading.trailingAnchor, constant: 8),
+            addressBar.trailingAnchor.constraint(lessThanOrEqualTo: trailing.leadingAnchor, constant: -8),
+            addressBar.centerYAnchor.constraint(equalTo: embeddedToolbar.centerYAnchor),
+            center,
+        ])
+        embeddedToolbarButtons[Item.downloads]?.isHidden = session.downloads.items.isEmpty
+        validateBrowserToolbar()
+    }
+
+    private func addEmbeddedButton(_ item: NSToolbarItem, to stack: NSStackView) {
+        guard let image = item.image else { return }
+        let identifier = item.itemIdentifier
+        let button = NSButton(image: image, target: self, action: item.action)
+        button.isBordered = false
+        button.toolTip = item.toolTip
+        button.setAccessibilityLabel(item.label)
+        button.symbolConfiguration = .init(pointSize: 13, weight: .medium)
+        stack.addArrangedSubview(button)
+        button.widthAnchor.constraint(equalToConstant: 25).isActive = true
+        button.heightAnchor.constraint(equalToConstant: 26).isActive = true
+        embeddedToolbarButtons[identifier] = button
+    }
+
+    private func validateBrowserToolbar() {
+        nativeWindow?.toolbar?.validateVisibleItems()
+        embeddedToolbarButtons[Item.back]?.isEnabled = canGoBack
+        embeddedToolbarButtons[Item.forward]?.isEnabled = canGoForward
+        embeddedToolbarButtons[Item.share]?.isEnabled = displayURL != nil
+    }
+
+    @objc private func shareEmbeddedPage(_ sender: NSView) {
+        let items = Self.sharingItems(session: session, displayURL: displayURL)
+        guard !items.isEmpty else { return }
+        let picker = NSSharingServicePicker(items: items)
+        sharePicker = picker
+        picker.show(relativeTo: sender.bounds, of: sender, preferredEdge: .minY)
+    }
+
     @objc func addBookmark(_ sender: Any?) {
         showBookmarks(sender)
     }
 
     @objc private func showBookmarks(_ sender: Any?) {
         guard controllerPolicy == .interactive,
-              (window as? NonActivatingBrowserWindow)?.manualInteractionEnabled == true,
-              let workspace = session.bookmarkWorkspace else { return }
+              canPresentBrowserUI,
+              let store = session.bookmarkStore else { return }
 
         if let existing = bookmarksPopover, existing.isShown {
             existing.performClose(nil)
@@ -1100,8 +1241,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         popover.behavior = .transient
 
         let bubbleView = BrowserBookmarkBubbleView(
-            workspace: workspace,
-            profileID: session.profile.id,
+            store: store,
             currentURL: displayURL,
             currentTitle: webView.title ?? displayURL?.host ?? "网页",
             onNavigate: { [weak self] url in
@@ -1123,7 +1263,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
 
         if let view = sender as? NSView {
             popover.show(relativeTo: view.bounds, of: view, preferredEdge: .minY)
-        } else if let item = window.toolbar?.items.first(where: { $0.itemIdentifier == Item.bookmarks }) {
+        } else if let item = nativeWindow?.toolbar?.items.first(where: { $0.itemIdentifier == Item.bookmarks }) {
             popover.show(relativeTo: item)
         } else {
             popover.show(relativeTo: addressBar.bounds, of: addressBar, preferredEdge: .minY)
@@ -1133,8 +1273,8 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
 
     @objc func showBookmarksList(_ sender: Any?) {
         guard controllerPolicy == .interactive,
-              (window as? NonActivatingBrowserWindow)?.manualInteractionEnabled == true,
-              let workspace = session.bookmarkWorkspace else { return }
+              canPresentBrowserUI,
+              let store = session.bookmarkStore else { return }
 
         if let existing = bookmarksListPopover, existing.isShown {
             existing.performClose(nil)
@@ -1146,8 +1286,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         popover.behavior = .transient
 
         let listView = BrowserBookmarksListView(
-            workspace: workspace,
-            profile: session.profile,
+            store: store,
             currentURL: displayURL,
             currentTitle: webView.title ?? displayURL?.host ?? "网页",
             onNavigate: { [weak self] url in
@@ -1171,9 +1310,9 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
 
         if let view = sender as? NSView {
             popover.show(relativeTo: view.bounds, of: view, preferredEdge: .minY)
-        } else if let item = window.toolbar?.items.first(where: { $0.itemIdentifier == Item.bookmarksList }) {
+        } else if let item = nativeWindow?.toolbar?.items.first(where: { $0.itemIdentifier == Item.bookmarksList }) {
             popover.show(relativeTo: item)
-        } else if let item = window.toolbar?.items.first(where: { $0.itemIdentifier == Item.bookmarks }) {
+        } else if let item = nativeWindow?.toolbar?.items.first(where: { $0.itemIdentifier == Item.bookmarks }) {
             popover.show(relativeTo: item)
         } else {
             popover.show(relativeTo: addressBar.bounds, of: addressBar, preferredEdge: .minY)
@@ -1182,13 +1321,17 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
     }
 
     func updateBookmarkStar() {
-        guard let item = window.toolbar?.items.first(where: { $0.itemIdentifier == Item.bookmarks }) else { return }
-        guard let url = displayURL, let workspace = session.bookmarkWorkspace else {
-            item.image = NSImage(systemSymbolName: "star", accessibilityDescription: "收藏夹")
+        let toolbarItem = nativeWindow?.toolbar?.items.first(where: { $0.itemIdentifier == Item.bookmarks })
+        let embeddedButton = embeddedToolbarButtons[Item.bookmarks]
+        guard toolbarItem != nil || embeddedButton != nil else { return }
+        guard let url = displayURL, let store = session.bookmarkStore else {
+            let image = NSImage(systemSymbolName: "star", accessibilityDescription: "收藏夹")
+            toolbarItem?.image = image
+            embeddedButton?.image = image
             return
         }
         let isBookmarked: Bool
-        if let snapshot = try? BookmarkStore(workspace: workspace, profileID: session.profile.id).load() {
+        if let snapshot = try? store.load() {
             let normalized = url.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
             isBookmarked = snapshot.items.contains {
                 $0.url.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/")) == normalized
@@ -1196,11 +1339,14 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         } else {
             isBookmarked = false
         }
-        item.image = NSImage(systemSymbolName: isBookmarked ? "star.fill" : "star", accessibilityDescription: isBookmarked ? "修改书签" : "添加书签")
+        let image = NSImage(systemSymbolName: isBookmarked ? "star.fill" : "star", accessibilityDescription: isBookmarked ? "修改书签" : "添加书签")
+        toolbarItem?.image = image
+        embeddedButton?.image = image
     }
 
     private func bookmarkError(_ error: Error) {
         let alert = NSAlert(); alert.messageText = "无法处理收藏"; alert.informativeText = (error as? LocalizedError)?.errorDescription ?? "请重试。"; alert.addButton(withTitle: "好")
+        guard let window = presentationWindow else { return }
         alert.beginSheetModal(for: window)
     }
 
@@ -1208,11 +1354,30 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
 
     func handleAutofillScriptMessage(_ message: WKScriptMessage) {
         guard controllerPolicy == .interactive,
-              (window as? NonActivatingBrowserWindow)?.manualInteractionEnabled == true else { return }
+              canPresentBrowserUI else { return }
 
         guard message.name == FormAutofillBridge.messageHandlerName,
               let dict = message.body as? [String: Any],
               let type = dict["type"] as? String else { return }
+
+        if session.isEmbedded {
+            guard message.webView === webView, message.frameInfo.isMainFrame,
+                  let origin = FormAutofillBridge.origin(of: message.frameInfo.securityOrigin),
+                  origin == FormAutofillBridge.origin(of: webView.url) else { return }
+            switch type {
+            case "fieldFocused":
+                let credentials = session.webCredentialStore.credentials(for: origin)
+                FormAutofillBridge.showAutofillOptions(in: webView, credentials: credentials,
+                                                       managerTarget: (message.frameInfo, origin))
+            case "credentialsSubmitted":
+                guard let username = dict["username"] as? String, let password = dict["password"] as? String,
+                      let candidate = try? WebCredential(domain: origin, username: username, password: password) else { return }
+                promptSavePasswordIfNeeded(domain: candidate.domain, username: candidate.username, password: candidate.password)
+            default:
+                break
+            }
+            return
+        }
 
         switch type {
         case "credentialsSubmitted":
@@ -1237,7 +1402,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
 
     func promptSavePasswordIfNeeded(domain: String, username: String, password: String) {
         guard controllerPolicy == .interactive,
-              (window as? NonActivatingBrowserWindow)?.manualInteractionEnabled == true else { return }
+              canPresentBrowserUI else { return }
 
         let cleanDomain = domain.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !cleanDomain.isEmpty, !password.isEmpty else { return }
@@ -1245,35 +1410,41 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         guard !session.webCredentialStore.isNeverSave(for: cleanDomain) else { return }
 
         let existing = session.webCredentialStore.credentials(for: cleanDomain)
-        if existing.contains(where: { $0.username == username && $0.password == password }) {
+        if existing.contains(where: { $0.username == username && $0.password == password }) ||
+            (passwordSavePrompt?.domain == cleanDomain && passwordSavePrompt?.username == username &&
+             passwordSavePrompt?.password == password) {
             return
         }
 
         showPasswordSaveBanner(domain: cleanDomain, username: username, password: password)
     }
 
-    func showPasswordSaveBanner(domain: String, username: String, password: String) {
-        dismissPasswordSaveBanner()
+    enum PasswordSaveChoice { case save, later, never }
 
-        guard let contentView = window.contentView else { return }
+    func resolvePasswordSave(_ choice: PasswordSaveChoice, id: UUID) {
+        guard let prompt = passwordSavePrompt, prompt.id == id else { return }
+        switch choice {
+        case .save:
+            _ = try? session.webCredentialStore.save(domain: prompt.domain, username: prompt.username, password: prompt.password)
+        case .never:
+            try? session.webCredentialStore.setNeverSave(for: prompt.domain)
+        case .later:
+            break
+        }
+        dismissPasswordSaveBanner()
+    }
+
+    func showPasswordSaveBanner(domain: String, username: String, password: String) {
+        guard let prompt = try? WebCredential(domain: domain, username: username, password: password) else { return }
+        dismissPasswordSaveBanner()
+        passwordSavePrompt = prompt
+        let contentView = browserContent
 
         let bannerView = PasswordSaveBannerView(
-            domain: domain,
-            username: username,
-            password: password,
-            onSave: { [weak self] in
-                guard let self else { return }
-                _ = try? self.session.webCredentialStore.save(domain: domain, username: username, password: password)
-                self.dismissPasswordSaveBanner()
-            },
-            onNotNow: { [weak self] in
-                self?.dismissPasswordSaveBanner()
-            },
-            onNever: { [weak self] in
-                guard let self else { return }
-                try? self.session.webCredentialStore.setNeverSave(for: domain)
-                self.dismissPasswordSaveBanner()
-            }
+            domain: prompt.domain, username: prompt.username, password: prompt.password,
+            onSave: { [weak self] in self?.resolvePasswordSave(.save, id: prompt.id) },
+            onNotNow: { [weak self] in self?.resolvePasswordSave(.later, id: prompt.id) },
+            onNever: { [weak self] in self?.resolvePasswordSave(.never, id: prompt.id) }
         )
 
         let host = NSHostingView(rootView: bannerView)
@@ -1291,6 +1462,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
     }
 
     func dismissPasswordSaveBanner() {
+        passwordSavePrompt = nil
         guard let host = passwordSaveBannerHost else { return }
         passwordSaveBannerHost = nil
         NSAnimationContext.runAnimationGroup({ context in
@@ -1301,27 +1473,32 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         })
     }
 
-    func autofillMatchingCredentialsIfAvailable(force: Bool = false) {
-        guard controllerPolicy == .interactive,
-              (window as? NonActivatingBrowserWindow)?.manualInteractionEnabled == true else { return }
-        if !force && hasAutofilledCurrentPage { return }
-        guard let domain = displayURL?.host ?? webView.url?.host, !domain.isEmpty else { return }
-        let creds = session.webCredentialStore.credentials(for: domain)
-        guard let best = creds.first else { return }
-        FormAutofillBridge.fillCredentials(in: webView, credential: best) { [weak self] filled in
-            if filled {
-                self?.hasAutofilledCurrentPage = true
-            }
+    private var credentialDomain: String? {
+        if session.isEmbedded { return FormAutofillBridge.origin(of: webView.url) }
+        return displayURL?.host ?? webView.url?.host
+    }
+
+    private func fillCredential(_ credential: WebCredential) {
+        FormAutofillBridge.fillCredentials(in: webView, credential: credential, exactOrigin: session.isEmbedded) { [weak self] filled in
+            if filled { self?.hasAutofilledCurrentPage = true }
         }
     }
 
+    func autofillMatchingCredentialsIfAvailable(force: Bool = false) {
+        guard controllerPolicy == .interactive,
+              canPresentBrowserUI else { return }
+        if !force && hasAutofilledCurrentPage { return }
+        guard let domain = credentialDomain, !domain.isEmpty else { return }
+        let creds = session.webCredentialStore.credentials(for: domain)
+        guard let best = creds.first else { return }
+        fillCredential(best)
+    }
+
     @objc func autofillCurrentPage(_ sender: Any?) {
-        guard let domain = displayURL?.host ?? webView.url?.host, !domain.isEmpty else { return }
+        guard let domain = credentialDomain, !domain.isEmpty else { return }
         let creds = session.webCredentialStore.credentials(for: domain)
         if creds.count == 1, let single = creds.first {
-            FormAutofillBridge.fillCredentials(in: webView, credential: single) { [weak self] filled in
-                if filled { self?.hasAutofilledCurrentPage = true }
-            }
+            fillCredential(single)
         } else {
             showAutofillPopover(sender)
         }
@@ -1329,7 +1506,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
 
     @objc func showAutofillPopover(_ sender: Any?) {
         guard controllerPolicy == .interactive,
-              (window as? NonActivatingBrowserWindow)?.manualInteractionEnabled == true else { return }
+              canPresentBrowserUI else { return }
 
         if let existing = autofillPopover, existing.isShown {
             existing.performClose(nil)
@@ -1337,7 +1514,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
             return
         }
 
-        let domain = displayURL?.host ?? webView.url?.host ?? ""
+        let domain = credentialDomain ?? ""
         let creds = domain.isEmpty ? [] : session.webCredentialStore.credentials(for: domain)
 
         let popover = NSPopover()
@@ -1349,9 +1526,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
             onFill: { [weak self] cred in
                 guard let self else { return }
                 self.autofillPopover?.performClose(nil)
-                FormAutofillBridge.fillCredentials(in: self.webView, credential: cred) { [weak self] filled in
-                    if filled { self?.hasAutofilledCurrentPage = true }
-                }
+                self.fillCredential(cred)
             },
             onOpenManager: { [weak self] in
                 guard let self else { return }
@@ -1364,7 +1539,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
 
         if let view = sender as? NSView {
             popover.show(relativeTo: view.bounds, of: view, preferredEdge: .minY)
-        } else if let item = window.toolbar?.items.first(where: { $0.itemIdentifier == Item.autofill }) {
+        } else if let item = nativeWindow?.toolbar?.items.first(where: { $0.itemIdentifier == Item.autofill }) {
             popover.show(relativeTo: item)
         } else {
             popover.show(relativeTo: addressBar.bounds, of: addressBar, preferredEdge: .minY)
@@ -1443,11 +1618,11 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         wantsAddressFocus && !isPopup && webView.url == nil && !webView.isLoading
     }
 
-    private func focusAddressIfWanted() {
+    func focusAddressIfWanted() {
         guard controllerPolicy == .interactive else { wantsAddressFocus = false; return }
         guard shouldFocusAddress else { wantsAddressFocus = false; return }
         DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
+            guard let self, self.addressBar.window != nil, self.webView.navigationDelegate === self else { return }
             guard self.controllerPolicy == .interactive else { self.wantsAddressFocus = false; return }
             guard self.shouldFocusAddress else { self.wantsAddressFocus = false; return }
             self.wantsAddressFocus = false
@@ -1459,14 +1634,25 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         #if SAFARIER_BOUND_LOCAL_CANDIDATE
         dismissRegisteredFileChooser()
         #endif
-        cancelPageRetry()
         if controllerPolicy == .automationBackground {
             onAutomationNavigation?(.closed)
             session.onAutomationUIBlocked?(.windowClose)
         }
+        disposeBrowserTab()
+    }
+
+    func closeBrowserPopovers() {
+        for popover in [autofillPopover, bookmarksPopover, bookmarksListPopover, downloadsPopover] {
+            popover?.performClose(nil)
+        }
+    }
+
+    func disposeBrowserTab() {
+        cancelPageRetry()
         passwordSaveBannerHost?.removeFromSuperview()
         passwordSaveBannerHost = nil
-        autofillPopover?.performClose(nil)
+        passwordSavePrompt = nil
+        closeBrowserPopovers()
         autofillPopover = nil
         passwordsWindow?.close()
         passwordsWindow = nil
@@ -1475,6 +1661,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         webView.stopLoading()
         webView.navigationDelegate = nil
         webView.uiDelegate = nil
+        if session.isEmbedded { browserContent.removeFromSuperview() }
         session.controllerClosed(self)
     }
 
@@ -1493,7 +1680,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         let forcedBackground = self.webView.openNextInBackgroundTab
         self.webView.openNextAsWindow = false
         self.webView.openNextInBackgroundTab = false
-        if forcedWindow || windowFeatures.width != nil || windowFeatures.height != nil {
+        if !session.isEmbedded && (forcedWindow || windowFeatures.width != nil || windowFeatures.height != nil) {
             let size = NSSize(
                 width: CGFloat(windowFeatures.width?.doubleValue ?? Double(window.contentLayoutRect.width)),
                 height: CGFloat(windowFeatures.height?.doubleValue ?? Double(window.contentLayoutRect.height))
@@ -1511,11 +1698,13 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         // For automation, windowClose denotes target loss, not a resumable UI block.
         if controllerPolicy == .automationBackground { onAutomationNavigation?(.closed) }
         guard allowUI(.windowClose) else { return }
-        window.close()
+        if session.isEmbedded { session.closeEmbeddedTab(self) }
+        else { window.close() }
     }
 
     func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping () -> Void) {
         guard routeUI(.alert, perform: { true }, deny: { completionHandler(); return false }) else { return }
+        guard let window = presentationWindow else { completionHandler(); return }
         let alert = pageAlert(frame, message)
         alert.addButton(withTitle: "好")
         alert.beginSheetModal(for: window) { _ in completionHandler() }
@@ -1523,6 +1712,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
 
     func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (Bool) -> Void) {
         guard routeUI(.confirm, perform: { true }, deny: { completionHandler(false); return false }) else { return }
+        guard let window = presentationWindow else { completionHandler(false); return }
         let alert = pageAlert(frame, message)
         alert.addButton(withTitle: "好")
         alert.addButton(withTitle: "取消")
@@ -1531,6 +1721,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
 
     func webView(_ webView: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String, defaultText: String?, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (String?) -> Void) {
         guard routeUI(.prompt, perform: { true }, deny: { completionHandler(nil); return false }) else { return }
+        guard let window = presentationWindow else { completionHandler(nil); return }
         let alert = pageAlert(frame, prompt)
         let input = NSTextField(string: defaultText ?? "")
         input.frame = NSRect(x: 0, y: 0, width: 280, height: 24)
@@ -1596,6 +1787,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
     /// <input type=file>
     func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping ([URL]?) -> Void) {
         guard routeUI(parameters.allowsDirectories ? .directorySelection : .fileSelection, perform: { true }, deny: { completionHandler(nil); return false }) else { return }
+        guard let window = presentationWindow else { completionHandler(nil); return }
         let panel = NSOpenPanel()
         panel.allowsMultipleSelection = parameters.allowsMultipleSelection
         panel.canChooseDirectories = parameters.allowsDirectories
@@ -1624,6 +1816,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         @unknown default: request = .unknown
         }
         guard routeUI(request, perform: { true }, deny: { decisionHandler(.deny); return false }) else { return }
+        guard let window = presentationWindow else { decisionHandler(.deny); return }
         let what: String
         switch type {
         case .camera: what = "摄像头"
@@ -1643,7 +1836,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
     /// 开了高级隐私保护时 WebKit 会让 outer 等于视口，和真 Safari 无痕窗口实测一致。
     @objc(_webView:getWindowFrameWithCompletionHandler:)
     func webViewGetWindowFrame(_ webView: WKWebView, completionHandler: @escaping (CGRect) -> Void) {
-        completionHandler(window.frame)
+        completionHandler(presentationWindow?.frame ?? webView.bounds)
     }
 
     // No verified public beforeunload-specific hook is installed here; G2 remains unverified.
@@ -1743,7 +1936,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
             completionHandler(.performDefaultHandling, nil)
             return
         }
-        guard challenge.previousFailureCount < 3 else {
+        guard challenge.previousFailureCount < 3, let window = presentationWindow else {
             completionHandler(.cancelAuthenticationChallenge, nil)
             return
         }

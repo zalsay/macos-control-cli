@@ -9,6 +9,7 @@ struct BookmarkManagerView: View {
     let profile: Profile
     var onOpenURL: ((URL) -> Void)? = nil
 
+    @Environment(\.colorScheme) private var colorScheme
     @State private var snapshot: BookmarkStore.Snapshot?
     @State private var editing: UUID?
     @State private var isAdding = false
@@ -49,28 +50,17 @@ struct BookmarkManagerView: View {
                     Spacer()
 
                     if !isAdding && editing == nil {
-                        Button {
+                        LiquidGlassButton(
+                            title: "添加书签",
+                            systemImage: "plus",
+                            variant: .prominent,
+                            size: .small
+                        ) {
                             withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
                                 clearDraft()
                                 isAdding = true
                             }
-                        } label: {
-                            HStack(spacing: 5) {
-                                Image(systemName: "plus")
-                                    .font(.system(size: 11, weight: .bold))
-                                Text("添加书签")
-                                    .font(.system(size: 12, weight: .semibold))
-                            }
-                            .foregroundStyle(MetallicTheme.darkText)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 4.5)
-                            .background(
-                                Capsule()
-                                    .fill(MetallicTheme.prominentGradient)
-                                    .overlay(Capsule().strokeBorder(MetallicTheme.metallicRimBorder, lineWidth: 0.7))
-                            )
                         }
-                        .buttonStyle(.plain)
                     }
                 }
 
@@ -95,9 +85,9 @@ struct BookmarkManagerView: View {
                     .padding(.horizontal, 9)
                     .padding(.vertical, 6)
                     .background(
-                        RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            .fill(Color.black.opacity(0.18))
-                            .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).stroke(Color.white.opacity(0.09), lineWidth: 0.6))
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(colorScheme == .dark ? Color.black.opacity(0.22) : Color.white.opacity(0.72))
+                            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(MetallicTheme.badgeStroke, lineWidth: 0.6))
                     )
                 }
 
@@ -287,85 +277,81 @@ struct BookmarkManagerView: View {
             HStack(spacing: 8) {
                 // 1. 在浏览器中打开
                 if let onOpenURL {
-                    Button {
+                    LiquidGlassIconButton(
+                        systemImage: "arrow.up.right.square",
+                        variant: .regular,
+                        iconSize: 11.5,
+                        dimension: 26
+                    ) {
                         onOpenURL(item.url)
-                    } label: {
-                        Image(systemName: "arrow.up.right.square")
-                            .font(.system(size: 12))
-                            .foregroundStyle(.secondary)
-                            .frame(width: 26, height: 26)
-                            .background(Circle().fill(Color.white.opacity(0.05)))
                     }
-                    .buttonStyle(.plain)
                     .help("在环境中打开")
                 }
 
                 // 2. 复制链接
-                Button {
-                    copyToClipboard(item)
-                } label: {
-                    if isCopied {
-                        HStack(spacing: 3) {
-                            Image(systemName: "checkmark")
-                                .font(.system(size: 9, weight: .bold))
-                            Text("已复制")
-                                .font(.system(size: 10.5, weight: .medium))
-                        }
-                        .foregroundStyle(.green)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 3.5)
-                        .background(Capsule().fill(Color.green.opacity(0.12)))
-                    } else {
-                        Image(systemName: "doc.on.doc")
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(.secondary)
-                            .frame(width: 26, height: 26)
-                            .background(Circle().fill(Color.white.opacity(0.05)))
+                if isCopied {
+                    HStack(spacing: 3) {
+                        Image(systemName: "checkmark")
+                            .font(.system(size: 9, weight: .bold))
+                        Text("已复制")
+                            .font(.system(size: 10.5, weight: .medium))
                     }
+                    .foregroundStyle(.green)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 4)
+                    .background(
+                        Capsule()
+                            .fill(Color.green.opacity(0.12))
+                            .overlay(Capsule().strokeBorder(Color.green.opacity(0.32), lineWidth: 0.7))
+                    )
+                } else {
+                    LiquidGlassIconButton(
+                        systemImage: "doc.on.doc",
+                        variant: .regular,
+                        iconSize: 11.5,
+                        dimension: 26
+                    ) {
+                        copyToClipboard(item)
+                    }
+                    .help("复制网址链接")
                 }
-                .buttonStyle(.plain)
-                .help("复制网址链接")
 
                 // 3. 编辑
-                Button {
+                LiquidGlassIconButton(
+                    systemImage: "pencil",
+                    variant: .regular,
+                    iconSize: 11.5,
+                    dimension: 26
+                ) {
                     withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
                         editing = item.id
                         title = item.title
                         address = item.url.absoluteString
                         isAdding = false
                     }
-                } label: {
-                    Image(systemName: "pencil")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 26, height: 26)
-                        .background(Circle().fill(Color.white.opacity(0.05)))
                 }
-                .buttonStyle(.plain)
                 .help("编辑书签")
 
                 // 4. 删除
-                Button(role: .destructive) {
+                LiquidGlassIconButton(
+                    systemImage: "trash",
+                    variant: .destructive,
+                    iconSize: 11.5,
+                    dimension: 26
+                ) {
                     remove(item)
-                } label: {
-                    Image(systemName: "trash")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(Color.red.opacity(0.75))
-                        .frame(width: 26, height: 26)
-                        .background(Circle().fill(Color.white.opacity(0.05)))
                 }
-                .buttonStyle(.plain)
                 .help("删除书签")
             }
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
         .background(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(Color.white.opacity(0.03))
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .fill(colorScheme == .dark ? Color.white.opacity(0.035) : Color.white.opacity(0.55))
                 .overlay(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .strokeBorder(Color.white.opacity(0.06), lineWidth: 0.6)
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .strokeBorder(MetallicTheme.badgeStroke, lineWidth: 0.6)
                 )
         )
     }

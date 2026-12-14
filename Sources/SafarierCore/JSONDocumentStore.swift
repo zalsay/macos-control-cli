@@ -70,8 +70,17 @@ public extension FileManager {
         #if SAFARIER_INTERNAL_TEST_APP && SAFARIER_BOUND_LOCAL_CANDIDATE
         return try prepareInternalTestWorkspace(in: base)
         #else
-        return base.appendingPathComponent("Safarier", isDirectory: true)
+        return safarierSupportDirectory(in: base)
         #endif
+    }
+
+    /// Keep existing user workspaces created by older Safarier releases readable.
+    static func safarierSupportDirectory(in base: URL) -> URL {
+        let legacy = base.appendingPathComponent("Safarier AI", isDirectory: true)
+        if FileManager.default.fileExists(atPath: legacy.path) {
+            return legacy
+        }
+        return base.appendingPathComponent("Safarier", isDirectory: true)
     }
 
     static func prepareInternalTestWorkspace(in base: URL) throws -> URL {

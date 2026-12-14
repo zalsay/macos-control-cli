@@ -169,7 +169,7 @@ final class BrowserWebView: WKWebView {
     private var openModeGeneration = 0
 
     private var browserController: BrowserWindowController? {
-        window?.delegate as? BrowserWindowController
+        (window?.delegate as? BrowserWindowController) ?? (navigationDelegate as? BrowserWindowController)
     }
 
     override func otherMouseDown(with event: NSEvent) {

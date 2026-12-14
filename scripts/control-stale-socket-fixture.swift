@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import SafarierCore
 
 private enum FixtureError: Error, CustomStringConvertible {
     case failed(String)
@@ -50,7 +51,11 @@ private struct ControlStaleSocketFixture {
         let runtime = try ControlRuntime(path: path, create: false)
         guard let firstLock = try runtime.acquireStartupLock(waitSeconds: 0) else { throw FixtureError.failed("initial lock busy") }
         let (oldListener, oldPin) = try runtime.listenSocket(lockedBy: firstLock)
-        close(oldListener) // retain path + durable pin as if the daemon exited uncleanly
+        close(oldListener) // retain the path as if the daemon exited uncleanly
+        let previousBootRecord = "1\n\(UInt64(truncatingIfNeeded: oldPin.st_dev) ^ 1)\n\(oldPin.st_ino)\n\(oldPin.st_uid)\n\(oldPin.st_mode)\n\(oldPin.st_birthtimespec.tv_sec)\n\(oldPin.st_birthtimespec.tv_nsec)\n"
+        let record = URL(fileURLWithPath: path + "/.control.socket-owner")
+        try previousBootRecord.write(to: record, atomically: true, encoding: .utf8)
+        try require(chmod(record.path, 0o600) == 0, "could not prepare old owner record")
         firstLock.release()
         guard let observationLock = try runtime.acquireStartupLock(waitSeconds: 0) else { throw FixtureError.failed("observation lock busy") }
         guard case .stale(let oldIdentity) = try runtime.startupSocketState(lockedBy: observationLock) else {
@@ -62,10 +67,12 @@ private struct ControlStaleSocketFixture {
         guard let newLock = try restarted.acquireStartupLock(waitSeconds: 0) else { throw FixtureError.failed("restart lock busy") }
         defer { newLock.release() }
         guard case .stale(let observed) = try restarted.startupSocketState(lockedBy: newLock), observed == oldIdentity else {
-            throw FixtureError.failed("expected a stale socket whose durable pin matches")
+            throw FixtureError.failed("expected a stale socket even with a record from a different boot")
         }
         let (newListener, newPin) = try restarted.listenSocket(lockedBy: newLock)
         defer { close(newListener); try? restarted.removeOwnedSocket(newPin, lockedBy: newLock) }
+        let stillOnDisk = try String(contentsOf: record, encoding: .utf8)
+        try require(stillOnDisk == previousBootRecord, "listener rewrote a retired owner record")
         let newStat = try socketPin(path + "/control.sock")
         try require(newStat.st_ino != oldPin.st_ino || newStat.st_birthtimespec.tv_sec != oldPin.st_birthtimespec.tv_sec ||
                     newStat.st_birthtimespec.tv_nsec != oldPin.st_birthtimespec.tv_nsec,
@@ -77,7 +84,7 @@ private struct ControlStaleSocketFixture {
         }
     }
 
-    static func testActiveAndUntrackedSockets() throws {
+    static func testActiveAndLegacySockets() throws {
         let activePath = try makeRuntimeDirectory()
         defer { try? FileManager.default.removeItem(atPath: activePath) }
         let runtime = try ControlRuntime(path: activePath, create: false)
@@ -97,12 +104,14 @@ private struct ControlStaleSocketFixture {
         let legacy = try ControlRuntime(path: legacyPath, create: false)
         guard let legacyLock = try legacy.acquireStartupLock(waitSeconds: 0) else { throw FixtureError.failed("legacy lock busy") }
         defer { legacyLock.release() }
-        do { _ = try legacy.startupSocketState(lockedBy: legacyLock); throw FixtureError.failed("untracked stale socket accepted") }
-        catch is ControlRuntime.Failure { }
-        do { _ = try legacy.listenSocket(lockedBy: legacyLock); throw FixtureError.failed("untracked stale socket removed") }
-        catch is ControlRuntime.Failure { }
-        let retained = try socketPin(legacySocket)
-        try require(retained.st_dev == original.st_dev && retained.st_ino == original.st_ino, "untracked socket was removed")
+        guard case .stale = try legacy.startupSocketState(lockedBy: legacyLock) else {
+            throw FixtureError.failed("refused legacy socket in the private locked runtime was not recoverable")
+        }
+        let (replacement, newPin) = try legacy.listenSocket(lockedBy: legacyLock)
+        defer { close(replacement); try? legacy.removeOwnedSocket(newPin, lockedBy: legacyLock) }
+        try require(newPin.st_ino != original.st_ino || newPin.st_birthtimespec.tv_nsec != original.st_birthtimespec.tv_nsec,
+                    "legacy listener was not replaced")
+        try require(!FileManager.default.fileExists(atPath: legacyPath + "/.control.socket-owner"), "new listener wrote an owner record")
     }
 
     static func testUnexpectedAndReplacedPaths() throws {
@@ -167,13 +176,62 @@ private struct ControlStaleSocketFixture {
         try require(firstDone.wait(timeout: .now() + 3) == .success, "first writer did not finish")
     }
 
+    static func testQueuedFrameAfterPeerClose() throws {
+        var fds: [Int32] = [-1, -1]
+        guard socketpair(AF_UNIX, SOCK_STREAM, 0, &fds) == 0 else { throw FixtureError.failed("socketpair failed") }
+        defer { for fd in fds where fd >= 0 { close(fd) } }
+        let payload = try ControlProtocol.encodeHello(ControlHello(nonce: UUID(), instance: UUID()))
+        try ControlRuntime.sendFrame(fds[1], payload)
+        close(fds[1]); fds[1] = -1
+        let received = try ControlRuntime.receiveFrame(fds[0], timeoutSeconds: 1)
+        try require(received == payload, "queued final frame did not survive peer close")
+    }
+
+    static func testIncompleteFrameStillFails() throws {
+        var fds: [Int32] = [-1, -1]
+        guard socketpair(AF_UNIX, SOCK_STREAM, 0, &fds) == 0 else { throw FixtureError.failed("socketpair failed") }
+        defer { for fd in fds where fd >= 0 { close(fd) } }
+        let partial: [UInt8] = [0, 0, 0, 2, 1]
+        try require(partial.withUnsafeBytes { Darwin.send(fds[1], $0.baseAddress, $0.count, 0) } == partial.count,
+                    "could not queue an incomplete frame")
+        close(fds[1]); fds[1] = -1
+        do {
+            _ = try ControlRuntime.receiveFrame(fds[0], timeoutSeconds: 1)
+            throw FixtureError.failed("truncated frame was accepted")
+        } catch ControlRuntime.Failure.disconnected { }
+    }
+
+    static func testFrameReadDeadline() throws {
+        var fds: [Int32] = [-1, -1]
+        guard socketpair(AF_UNIX, SOCK_STREAM, 0, &fds) == 0 else { throw FixtureError.failed("socketpair failed") }
+        defer { for fd in fds { close(fd) } }
+        let start = ContinuousClock.now
+        do {
+            _ = try ControlRuntime.receiveFrame(fds[0], timeoutSeconds: 1)
+            throw FixtureError.failed("silent peer unexpectedly supplied a frame")
+        } catch ControlRuntime.Failure.disconnected {
+            let elapsed = start.duration(to: .now)
+            try require(elapsed >= .milliseconds(900) && elapsed < .seconds(4), "read did not honor its one-second deadline")
+        }
+    }
+
     static func main() {
         do {
+            if CommandLine.arguments.contains("--frame-only") {
+                try testQueuedFrameAfterPeerClose()
+                try testIncompleteFrameStillFails()
+                try testFrameReadDeadline()
+                print("PASS: queued frame drains after close, incomplete frame is rejected, read deadline preserved")
+                return
+            }
             try testStaleRecovery()
-            try testActiveAndUntrackedSockets()
+            try testActiveAndLegacySockets()
             try testUnexpectedAndReplacedPaths()
             try testConcurrentServeLock()
-            print("PASS: stale recovery, active/untracked refusal, unexpected/replaced path, concurrent lock")
+            try testQueuedFrameAfterPeerClose()
+            try testIncompleteFrameStillFails()
+            try testFrameReadDeadline()
+            print("PASS: stale recovery, active protection and legacy recovery, unexpected/replaced path, concurrent lock, closed-peer frame handling")
         } catch {
             fputs("FAIL: \(error)\n", stderr)
             exit(1)

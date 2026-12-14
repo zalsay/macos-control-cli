@@ -21,7 +21,10 @@ MIHOMO_DIR="${MIHOMO_DIR:-$ROOT/.build/mihomo}"
 
 METADATA_ONLY="${SAFARIER_METADATA_ONLY-0}"
 case "$METADATA_ONLY" in 0|1) ;; *) echo "无效 SAFARIER_METADATA_ONLY" >&2; exit 1 ;; esac
-SCRIPTING_CANDIDATE="${SAFARIER_SCRIPTING_CANDIDATE-0}"
+# The installer ships the local control route; metadata-only fixtures stay opt-in.
+SCRIPTING_DEFAULT=1
+if [ "$METADATA_ONLY" = 1 ]; then SCRIPTING_DEFAULT=0; fi
+SCRIPTING_CANDIDATE="${SAFARIER_SCRIPTING_CANDIDATE-$SCRIPTING_DEFAULT}"
 case "$SCRIPTING_CANDIDATE" in 0|1) ;; *) echo "无效 SAFARIER_SCRIPTING_CANDIDATE" >&2; exit 1 ;; esac
 SDEF_SOURCE="$ROOT/Sources/Safarier/Resources/Safarier.sdef"
 if [ "$SCRIPTING_CANDIDATE" = 1 ] && [ ! -f "$SDEF_SOURCE" ]; then
@@ -205,7 +208,12 @@ is_universal "$MIHOMO_DIR/mihomo" \
   || { echo "$MIHOMO_DIR/mihomo 不是 Universal（需要 $ARCHS_EXPECTED，实际：$(lipo -archs "$MIHOMO_DIR/mihomo" 2>/dev/null || echo 不是 Mach-O)）" >&2; exit 1; }
 
 echo "==> swift build -c release --arch arm64 --arch x86_64"
-swift build -c release --arch arm64 --arch x86_64 --product Safarier
+set --
+if [ "$SCRIPTING_CANDIDATE" = 1 ]; then
+  set -- -Xswiftc -D -Xswiftc SAFARIER_BOUND_LOCAL_CANDIDATE -Xcc -DSAFARIER_BOUND_LOCAL_CANDIDATE \
+    -Xswiftc -D -Xswiftc SAFARIER_BOUND_LOCAL_RELEASE -Xcc -DSAFARIER_BOUND_LOCAL_RELEASE
+fi
+swift build -c release --arch arm64 --arch x86_64 --product Safarier "$@"
 BIN="$(swift build -c release --arch arm64 --arch x86_64 --show-bin-path)/Safarier"
 is_universal "$BIN" || { echo "$BIN 不是 Universal：$(lipo -archs "$BIN")" >&2; exit 1; }
 

@@ -846,7 +846,7 @@ import AppKit
             if requiresConcreteProof {
             // Observe only the existing Manager and the exact authenticated
             // client registration; PID comparison is not routing authority.
-            #if SAFARIER_INTERNAL_TEST_APP
+            #if SAFARIER_INTERNAL_TEST_APP || SAFARIER_BOUND_LOCAL_RELEASE
             let diagnosticBundleID = "sh.safarier.app"
             #else
             let diagnosticBundleID = "sh.safarier.boundcandidate"

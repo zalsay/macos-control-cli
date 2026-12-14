@@ -7,6 +7,7 @@ import SafarierNetwork
 struct ProfileDetailView: View {
     @ObservedObject var model: ManagerModel
     let profile: Profile
+    @Environment(\.colorScheme) private var colorScheme
 
     @State private var copiedFeedback: String?
     @State private var savedCardBadge: String?
@@ -114,23 +115,13 @@ struct ProfileDetailView: View {
     }
 
     private func editButton(title: String = "修改", action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 4) {
-                Image(systemName: "pencil")
-                    .font(.system(size: 11, weight: .semibold))
-                Text(title)
-                    .font(.system(size: 12, weight: .medium))
-            }
-            .foregroundStyle(MetallicTheme.accent)
-            .padding(.horizontal, 9)
-            .padding(.vertical, 4)
-            .background(
-                Capsule()
-                    .fill(Color.white.opacity(0.06))
-                    .overlay(Capsule().stroke(MetallicTheme.badgeStroke, lineWidth: 0.6))
-            )
-        }
-        .buttonStyle(.plain)
+        LiquidGlassButton(
+            title: title,
+            systemImage: "pencil",
+            variant: .regular,
+            size: .small,
+            action: action
+        )
         .help("直接编辑此卡片配置")
     }
 
@@ -308,8 +299,11 @@ struct ProfileDetailView: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 5)
-            .background(Capsule().fill(Color.white.opacity(0.06)))
-            .overlay(Capsule().stroke(Color.white.opacity(0.28), lineWidth: 0.8))
+            .background(
+                Capsule()
+                    .fill(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.05))
+            )
+            .overlay(Capsule().stroke(MetallicTheme.badgeStroke, lineWidth: 0.8))
 
         case .running:
             HStack(spacing: 8) {
@@ -654,17 +648,17 @@ struct ProfileDetailView: View {
 
                 Spacer()
 
-                Button("取消") {
+                LiquidGlassButton(
+                    title: "取消",
+                    systemImage: nil,
+                    variant: .regular,
+                    size: .small
+                ) {
                     withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
                         isEditingNetwork = false
                         networkErrorText = nil
                     }
                 }
-                .buttonStyle(.plain)
-                .font(.system(size: 12))
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 5)
 
                 LiquidGlassButton(
                     title: "保存修改",
@@ -1006,17 +1000,17 @@ struct ProfileDetailView: View {
 
                 Spacer()
 
-                Button("取消") {
+                LiquidGlassButton(
+                    title: "取消",
+                    systemImage: nil,
+                    variant: .regular,
+                    size: .small
+                ) {
                     withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
                         isEditingRegion = false
                         regionErrorText = nil
                     }
                 }
-                .buttonStyle(.plain)
-                .font(.system(size: 12))
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 5)
 
                 LiquidGlassButton(
                     title: "保存修改",
@@ -1095,21 +1089,14 @@ struct ProfileDetailView: View {
                         savedIndicator
                     }
 
-                    Button {
+                    LiquidGlassButton(
+                        title: activeCount < SPIFeatures.tokens.count ? "全部开启" : "恢复默认",
+                        systemImage: nil,
+                        variant: .regular,
+                        size: .small
+                    ) {
                         toggleAllSPIFeatures(enableAll: activeCount < SPIFeatures.tokens.count)
-                    } label: {
-                        Text(activeCount < SPIFeatures.tokens.count ? "全部开启" : "恢复默认")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(MetallicTheme.accent)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3.5)
-                            .background(
-                                Capsule()
-                                    .fill(Color.white.opacity(0.06))
-                                    .overlay(Capsule().stroke(MetallicTheme.badgeStroke, lineWidth: 0.6))
-                            )
                     }
-                    .buttonStyle(.plain)
                     .help("一键切换推荐安全防护")
                 }
             }
@@ -1144,6 +1131,7 @@ struct ProfileDetailView: View {
         let enabled = profile.spi.contains(feature)
         let accent = MetallicTheme.accent
 
+        let dark = colorScheme == .dark
         return Button {
             withAnimation(.spring(response: 0.25, dampingFraction: 0.75)) {
                 toggleSPIFeature(feature)
@@ -1173,22 +1161,32 @@ struct ProfileDetailView: View {
             .contentShape(Rectangle())
             .padding(10)
             .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(enabled ? Color.white.opacity(0.06) : Color.white.opacity(0.025))
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(
+                        dark
+                            ? Color.white.opacity(enabled ? 0.065 : 0.025)
+                            : Color.white.opacity(enabled ? 0.78 : 0.42)
+                    )
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
                     .strokeBorder(
                         LinearGradient(
-                            stops: [
-                                .init(color: Color.white.opacity(enabled ? 0.38 : 0.14), location: 0.0),
-                                .init(color: enabled ? accent.opacity(0.22) : Color.clear, location: 0.5),
-                                .init(color: Color.white.opacity(enabled ? 0.10 : 0.04), location: 1.0)
-                            ],
+                            stops: dark
+                                ? [
+                                    .init(color: Color.white.opacity(enabled ? 0.40 : 0.14), location: 0.0),
+                                    .init(color: enabled ? accent.opacity(0.24) : Color.clear, location: 0.5),
+                                    .init(color: Color.white.opacity(enabled ? 0.12 : 0.05), location: 1.0)
+                                ]
+                                : [
+                                    .init(color: Color.white.opacity(0.92), location: 0.0),
+                                    .init(color: accent.opacity(enabled ? 0.34 : 0.14), location: 0.55),
+                                    .init(color: Color.white.opacity(0.65), location: 1.0)
+                                ],
                             startPoint: .topLeading,
                             endPoint: .bottomTrailing
                         ),
-                        lineWidth: 0.7
+                        lineWidth: 0.8
                     )
             )
         }
@@ -1396,17 +1394,17 @@ struct ProfileDetailView: View {
 
                 Spacer()
 
-                Button("取消") {
+                LiquidGlassButton(
+                    title: "取消",
+                    systemImage: nil,
+                    variant: .regular,
+                    size: .small
+                ) {
                     withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
                         isEditingStorage = false
                         storageErrorText = nil
                     }
                 }
-                .buttonStyle(.plain)
-                .font(.system(size: 12))
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 5)
 
                 LiquidGlassButton(
                     title: "保存修改",

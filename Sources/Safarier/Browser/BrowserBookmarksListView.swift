@@ -5,8 +5,7 @@ import SafarierCore
 /// Chrome / Safari 风格的环境收藏夹列表完整视图 (Bookmarks List Popover / Panel)
 /// 提供：全部书签检索、即时过滤、当前网页一键快捷收藏、点击打开、⌘点按/按钮在新标签页打开、单项删除。
 struct BrowserBookmarksListView: View {
-    let workspace: SafarierWorkspace
-    let profile: Profile
+    let store: BookmarkStore
     let currentURL: URL?
     let currentTitle: String
     let onNavigate: (URL) -> Void
@@ -18,10 +17,6 @@ struct BrowserBookmarksListView: View {
     @State private var searchText: String = ""
     @State private var snapshotRevision: UUID?
     @State private var statusMessage: String?
-
-    private var store: BookmarkStore {
-        BookmarkStore(workspace: workspace, profileID: profile.id)
-    }
 
     private var filteredBookmarks: [Bookmark] {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -149,21 +144,14 @@ struct BrowserBookmarksListView: View {
 
                     Spacer()
 
-                    Button {
+                    LiquidGlassButton(
+                        title: "添加",
+                        systemImage: nil,
+                        variant: .prominent,
+                        size: .mini
+                    ) {
                         addCurrentPage()
-                    } label: {
-                        Text("添加")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(MetallicTheme.darkText)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 3.5)
-                            .background(
-                                Capsule()
-                                    .fill(MetallicTheme.prominentGradient)
-                                    .overlay(Capsule().strokeBorder(MetallicTheme.metallicRimBorder, lineWidth: 0.7))
-                            )
                     }
-                    .buttonStyle(.plain)
                 }
                 .padding(8)
                 .background(

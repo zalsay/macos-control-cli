@@ -1,6 +1,6 @@
 # DSH SFA tool
 
-Use `sfa` in DSH to forward one native Safarier control command per call.
+Use `sfa` in DSH to forward a native Safarier control command or ordered batch.
 Connect to a running environment using its profile UUID:
 
 ```json
@@ -40,9 +40,63 @@ The pointer operations take `frame`, `x`, `y`; `click` also accepts optional
 for a single click or Enter; it does not verify navigation. `back` takes a
 `frame`; `type` sends `text` via stdin.
 
-Daemon lifecycle, Host authorization, runtime/app overrides, and top-level
-Manager CLI commands (such as browser launch and foreground) are not exposed.
-The tool only targets the configured default local SFA instance.
+Daemon lifecycle, per-profile SSH Host authorization, runtime/app overrides,
+and browser launch/foreground commands are not exposed. Browser operations
+target the default local SFA instance.
+
+## Execute an ordered JSON batch
+
+Batch support requires this plugin and an App whose `sfa control --help`
+lists `batch --json-stdin`. DSH submits the JSON to a single native CLI
+process; all steps pass through the existing control commands.
+
+```json
+{
+  "operation": "batch",
+  "profile": "01234567-89ab-cdef-0123-456789abcdef",
+  "steps": [
+    { "operation": "connect" },
+    { "operation": "navigate", "url": "https://example.com", "waitMs": 1500 },
+    { "operation": "observe" },
+    { "operation": "state", "connection": "$last.connection" }
+  ]
+}
+```
+
+- Limit: 1–16 steps, 64 KiB of JSON, 0–60,000 ms per `waitMs`, and at
+  most 120,000 ms of configured delays per batch. No delay after the last
+  step. A delay does not verify any page effect.
+- Omit the connection on a step to use the batch's initial `connection`
+  or a successful `connect`. `$last.connection` and `$last.frame` only
+  refer to fields in the immediately preceding successful reply. A frame
+  reference requires `observe` on the same connection. Frames are never
+  inferred when omitted.
+- `steps` in the reply contains zero-based indices, operation names,
+  `waitMs`, and individual `result` values. `failedStep` is the first
+  failure; `failedSteps` lists all failures. The default `stopOnError: true`
+  stops on any error. `false` can continue after definite refusals only.
+  Unknown effects always stop the batch; it never retries or rolls back.
+- No nested batches, remote SSH, or daemon/browser lifecycle commands.
+  `authorize` can appear at most once and requires an explicit user
+  request. Include `release` if you want to hand back the browser; a batch
+  does not release it automatically.
+
+## Request Apple Events consent explicitly
+
+When the user explicitly asks to request consent, call the tool with no UUIDs:
+
+```json
+{"operation":"authorize"}
+```
+
+This runs the existing native `sfa authorize --request` from the DSH host.
+If macOS presents a prompt, the user must handle it on the Mac. `connect`,
+`status`, and `capabilities` never request consent implicitly. The native
+receipt is returned in `authorization` with `allowed`, `consent_required`,
+`not_permitted`, `target_changed`, or `unavailable`. It is not a browser
+connection: use `capabilities` to check whether the actual control path is
+authorized before trying `connect`. Do not repeat the consent request
+without a new explicit user request.
 
 Starting in 0.2.0, the tool does not keep a profile lock, connection ID, or
 cached reply. Safarier decides admission and session validity, and the tool
@@ -69,7 +123,7 @@ bundle-add workflow and the packaged tarball; for example, with that runtime's
 `DSH_HOME` and launcher already selected:
 
 ```sh
-dsh plugin --profile web add --save-exact /absolute/path/safarier-dsh-sfa-tool-0.3.0.tgz
+dsh plugin --profile web add --save-exact /absolute/path/safarier-dsh-sfa-tool-0.4.0.tgz
 ```
 
 The runtime expects the installed local launcher at `~/.local/bin/sfa` and

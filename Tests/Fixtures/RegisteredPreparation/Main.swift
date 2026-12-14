@@ -3,6 +3,10 @@ import SafarierCore
 
 @main struct RegisteredPreparationRegression {
     @MainActor static func main() async throws {
+        #if SAFARIER_BOUND_LOCAL_RELEASE && !SAFARIER_INTERNAL_TEST_APP
+        try await checkRegisteredNavigation()
+        return
+        #else
         let workspace = SafarierWorkspace(), profile = Profile(id: UUID()), spec = RunnerLaunchSpec()
         let plan = RunnerPreparationPlan(profile: profile)
         let context = RunnerBinderContext(profileID: profile.id), session = BrowserSession(profile: profile)
@@ -64,5 +68,38 @@ import SafarierCore
             precondition(error.code == .targetChanged, "background preparation reached resources before validation")
         }
         print("PASS registered prepare: remaining budget, single bind, closed slot, identity/profile/plan/timeout/cancellation/missing plan/invalid mode rejection")
+        #endif
+    }
+
+    @MainActor private static func checkRegisteredNavigation() async throws {
+        let workspace = SafarierWorkspace(), profile = Profile(id: UUID())
+        let browser = BrowserSession(profile: profile), plan = RunnerPreparationPlan(profile: profile)
+        let registered = BoundRunnerServiceSlot(registeredSession: browser, registeredLaunchPlan: plan)
+        let background = BoundRunnerServiceSlot()
+        for (slot, isRegistered) in [(registered, true), (background, false)] {
+            let context = RunnerBinderContext(profileID: profile.id)
+            try slot.install(context)
+            try await slot.prepare(context: context, profile: profile, spec: RunnerLaunchSpec(registeredInteractive: isRegistered), workspace: workspace)
+        }
+
+        for address in ["https://example.com/search?q=fixture", "http://127.0.0.1:8080/fixture"] {
+            let request = AutomationRequest(action: .navigate(url: URL(string: address)!))
+            guard case .success(.navigationSubmitted(viewVersion: 2)) = await registered.handle(request) else {
+                fatalError("release registered slot rejected explicit web navigation")
+            }
+            await expectPolicyDenial(request.action, in: background)
+        }
+        for address in ["file:///tmp/fixture", "safarier:fixture"] {
+            await expectPolicyDenial(.navigate(url: URL(string: address)!), in: registered)
+        }
+        await expectPolicyDenial(.navigateByInput, in: registered)
+        await expectPolicyDenial(.insertText("arbitrary page input"), in: registered)
+        print("PASS release registered navigation: HTTP(S) dispatched; background, non-web URLs and general input denied")
+    }
+
+    @MainActor private static func expectPolicyDenial(_ action: AutomationAction, in slot: BoundRunnerServiceSlot) async {
+        guard case .failure(let error) = await slot.handle(AutomationRequest(action: action)), error.code == .uiPolicyUnavailable else {
+            fatalError("release slot dispatched an action outside registered web navigation")
+        }
     }
 }

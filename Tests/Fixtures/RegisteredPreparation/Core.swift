@@ -19,15 +19,18 @@ public struct AutomationError: Error {
     public let code: Code
     public init(code: Code, sideEffects: SideEffects? = nil) { self.code = code }
 }
+public struct ViewportPoint { public let x: Double, y: Double }
+public enum AutomationKey { case backspace, left, right }
 public enum AutomationAction {
-    case capabilities, openSession, getState, screenshot, navigate, navigateByInput, move, mouseDown, mouseUp
+    case capabilities, openSession, getState, screenshot, navigate(url: URL), navigateByInput, move, mouseDown, mouseUp
     case selectFiles([String])
-    case click, insertText, key, cancel, closeSession, releaseControl, commitControlRelease, unsupported
+    case click(point: ViewportPoint, viewVersion: UInt64, count: Int), insertText(String), key(name: AutomationKey, shift: Bool)
+    case cancel, closeSession, releaseControl, commitControlRelease, unsupported
 }
 public struct AutomationRequest { public let action: AutomationAction; public init(action: AutomationAction) { self.action = action } }
 public struct AutomationTargetIdentity { public let profileID: UUID }
 public struct ControlReleaseReceipt { public let target: AutomationTargetIdentity }
-public enum AutomationResult { case state, controlReleased(ControlReleaseReceipt) }
+public enum AutomationResult { case state, navigationSubmitted(viewVersion: UInt64), controlReleased(ControlReleaseReceipt) }
 public enum AutomationOutcome { case success(AutomationResult), failure(AutomationError) }
 public struct AutomationReply { public let outcome: AutomationOutcome; public init(outcome: AutomationOutcome) { self.outcome = outcome } }
 

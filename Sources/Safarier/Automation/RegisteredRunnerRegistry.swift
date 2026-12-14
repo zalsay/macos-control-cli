@@ -131,7 +131,12 @@ actor RegisteredManagerEndpoint: AutomationManagerEndpoint {
         guard !finished else { throw AutomationError(code: .sessionExpired) }
         finished = true
         try await client.confirmRegisteredRelease(matching: receipt)
-        try await registered.confirmDrained(epoch: epoch)
+        do { try await registered.confirmDrained(epoch: epoch) }
+        catch {
+            await client.finishRegisteredReleaseTransport()
+            throw error
+        }
+        await client.finishRegisteredReleaseTransport()
     }
 }
 #endif

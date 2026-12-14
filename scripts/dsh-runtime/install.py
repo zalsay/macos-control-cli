@@ -28,9 +28,9 @@ class RuntimeAnchor:
 # Reviewed for this one candidate only. Any runtime upgrade requires independent
 # review and a source change; review.json, argv and environment are never anchors.
 REVIEWED_ANCHOR = RuntimeAnchor(
-    manifest_sha256='6302ccf5f9e3dc649f11a231f691ea61166bf6cdabbedf29a31526ad152e7082',
-    image_sha256='0f29271d5109a558f5b72eca5b54e5eac101b3253bcb0a5d94fd8b7642ef9f47',
-    node_version='24.19.0',
+    manifest_sha256='a1139a2ca2a3dafe736396bf429ad7252c559a2fceb8fd7ab5cda333979a3bab',
+    image_sha256='4f38e9461b6f06f820870e815247722a3c9fa4e01412b92e9b9be906d165cd82',
+    node_version='24.22.3',
 )
 
 

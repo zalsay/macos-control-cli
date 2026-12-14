@@ -14,10 +14,15 @@ struct DshSettingsDetailView: View {
             VStack(alignment: .leading, spacing: 18) {
                 Text("DSH 工作台")
                     .font(.title2.bold())
+                let token = self.token
                 HStack(spacing: 16) {
                     VStack(alignment: .leading, spacing: 5) {
                         Text("启动 Token")
                             .font(.headline)
+                        if let token {
+                            Text(verbatim: DshTokenPreview.masked(token))
+                                .font(.system(.body, design: .monospaced))
+                        }
                         Text(token == nil ? "DSH 运行后可查看当前 Token。" : "仅在受信任的设备上使用。重启服务后会换新。")
                             .font(.caption)
                             .foregroundStyle(.secondary)
@@ -33,6 +38,14 @@ struct DshSettingsDetailView: View {
             .padding(24)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+    }
+}
+
+enum DshTokenPreview {
+    static func masked(_ token: String) -> String {
+        let mask = "••••"
+        guard token.count > 8 else { return mask }
+        return "\(token.prefix(4))\(mask)\(token.suffix(4))"
     }
 }
 

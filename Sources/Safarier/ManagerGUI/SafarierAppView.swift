@@ -51,6 +51,7 @@ struct SafarierAppView: View {
             switch sheet {
             case .newProfile: ProfileEditorView(model: model, original: nil)
             case .editProfile(let profile): ProfileEditorView(model: model, original: profile)
+            case .editCustomPage(let page): CustomBrowserPageEditorView(model: model, original: page)
             case .newSubscription: SubscriptionEditorView(model: model)
             case .jevConfig: JEVConfigView()
             }
@@ -76,7 +77,12 @@ struct SafarierAppView: View {
         let shape = UnevenRoundedRectangle(topLeadingRadius: 10, style: .continuous)
         return mainContent
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(contentBackground)
+            .background {
+                ZStack {
+                    contentBackground
+                    AmbientLiquidBackdrop()
+                }
+            }
             .clipShape(shape)
             .overlay(
                 shape
@@ -94,6 +100,11 @@ struct SafarierAppView: View {
         case .dsh:
             // 智能体（dsh）直接全屏显示 dsh 的 Web 页面
             DshContainerView()
+        case .browser:
+            if let session = model.browserSession {
+                ManagerCustomPageView(session: session)
+                    .id(ObjectIdentifier(session))
+            }
         case .settings:
             SettingsSectionView(model: model)
         }
@@ -153,7 +164,22 @@ struct WindowTopBar: View {
             Color.clear
                 .frame(width: 76)
 
-            Spacer()
+            if model.selectedTab == .browser, let session = model.browserSession {
+                Button {
+                    model.sheet = .editCustomPage(model.browserStartPage)
+                } label: {
+                    Label("网络出口", systemImage: "network")
+                        .font(.system(size: 12, weight: .medium))
+                }
+                .buttonStyle(.borderless)
+                .fixedSize()
+                .padding(.horizontal, 8)
+
+                EmbeddedBrowserToolbar(session: session)
+                    .frame(maxWidth: .infinity)
+            } else {
+                Spacer()
+            }
         }
         .frame(height: 38)
         .frame(maxWidth: .infinity)
@@ -206,6 +232,14 @@ struct ManagerActivityBar: View {
             }
             .contextMenu {
                 dshContextMenu
+            }
+
+            ActivityBarItem(systemImage: "globe", title: "浏览器", isSelected: model.selectedTab == .browser) {
+                model.openBrowser()
+            }
+            .accessibilityLabel("浏览器")
+            .contextMenu {
+                Button("浏览器设置…") { model.sheet = .editCustomPage(model.browserStartPage) }
             }
 
             Spacer(minLength: 12)
@@ -293,6 +327,7 @@ struct ActivityBarItem: View {
     let title: String
     let isSelected: Bool
     var badge: ActivityBarBadge = .none
+    var faviconURL: URL? = nil
     let action: () -> Void
 
     @State private var isHovered = false
@@ -301,16 +336,16 @@ struct ActivityBarItem: View {
         Button(action: action) {
             ZStack(alignment: .bottomTrailing) {
                 ZStack {
-                    if isSelected {
-                        LiquidGlassBackground(radius: 9, showsSheen: true, bevelWidth: 1.0, hasShadow: false)
-                    } else if isHovered {
-                        RoundedRectangle(cornerRadius: 9, style: .continuous)
-                            .fill(Color.white.opacity(0.04))
-                    }
+                    SidebarSelectionFill(selected: isSelected, hovered: isHovered, radius: 9)
 
-                    Image(systemName: systemImage)
-                        .font(.system(size: 16, weight: isSelected ? .semibold : .regular))
-                        .foregroundStyle(isSelected ? MetallicTheme.specularLight : (isHovered ? .primary : .secondary))
+                    if let faviconURL {
+                        FaviconImageView(url: faviconURL, size: 17, cachedOnly: true)
+                            .id(faviconURL)
+                    } else {
+                        Image(systemName: systemImage)
+                            .font(.system(size: 16, weight: isSelected ? .semibold : .regular))
+                            .foregroundStyle(isSelected || isHovered ? Color.primary : Color.secondary)
+                    }
                 }
                 .frame(width: 36, height: 36)
 
@@ -343,6 +378,7 @@ struct ActivityBarItem: View {
 struct ProfilesSectionView: View {
     @ObservedObject var model: ManagerModel
     @State private var searchText = ""
+    @Environment(\.colorScheme) private var colorScheme
 
     private var filteredProfiles: [Profile] {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -371,31 +407,21 @@ struct ProfilesSectionView: View {
                         .padding(.vertical, 1.5)
                         .background(
                             Capsule()
-                                .fill(Color.white.opacity(0.05))
-                                .overlay(Capsule().stroke(Color.white.opacity(0.22), lineWidth: 0.5))
+                                .fill(Color.primary.opacity(colorScheme == .dark ? 0.06 : 0.05))
+                                .overlay(Capsule().stroke(MetallicTheme.badgeStroke, lineWidth: 0.5))
                         )
 
                     Spacer()
 
-                    Button {
+                    LiquidGlassIconButton(
+                        systemImage: "plus",
+                        variant: .prominent,
+                        iconSize: 12,
+                        dimension: 24,
+                        shape: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    ) {
                         model.sheet = .newProfile
-                    } label: {
-                        Image(systemName: "plus")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(MetallicTheme.darkText)
-                            .frame(width: 24, height: 24)
-                            .background(
-                                ZStack {
-                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                        .fill(MetallicTheme.prominentGradient)
-                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                        .fill(MetallicTheme.anisotropicSheen())
-                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                        .strokeBorder(MetallicTheme.metallicRimBorder, lineWidth: 0.8)
-                                }
-                            )
                     }
-                    .buttonStyle(.plain)
                     .help("新建环境 (⌘N)")
                 }
                 .padding(.horizontal, 16)
@@ -422,9 +448,12 @@ struct ProfilesSectionView: View {
                 .padding(.horizontal, 8)
                 .padding(.vertical, 6)
                 .background(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(Color.black.opacity(0.18))
-                        .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).stroke(Color.white.opacity(0.10), lineWidth: 0.6))
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(colorScheme == .dark ? Color.black.opacity(0.22) : Color.white.opacity(0.72))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .strokeBorder(MetallicTheme.badgeStroke, lineWidth: 0.6)
+                        )
                 )
                 .padding(.horizontal, 14)
                 .padding(.bottom, 10)
@@ -472,7 +501,7 @@ struct ProfilesSectionView: View {
                 }
             }
             .frame(width: 270)
-            .background(Color.black.opacity(0.10))
+            .background(colorScheme == .dark ? Color.black.opacity(0.14) : Color.white.opacity(0.32))
 
             Divider().opacity(0.25)
 
@@ -521,14 +550,7 @@ struct ProfileSidebarItem: View {
         .buttonStyle(.plain)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
-            Group {
-                if isSelected {
-                    LiquidGlassBackground(radius: 8, showsSheen: true, bevelWidth: 1.0, hasShadow: false)
-                } else if isHovered {
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(Color.white.opacity(0.04))
-                }
-            }
+            SidebarSelectionFill(selected: isSelected, hovered: isHovered)
         )
         .onHover { isHovered = $0 }
         .contextMenu {
@@ -556,6 +578,7 @@ struct ProfileSidebarItem: View {
 struct SubscriptionsSectionView: View {
     @ObservedObject var model: ManagerModel
     @State private var searchText = ""
+    @Environment(\.colorScheme) private var colorScheme
 
     private var filteredSubscriptions: [Subscription] {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -582,31 +605,21 @@ struct SubscriptionsSectionView: View {
                         .padding(.vertical, 1.5)
                         .background(
                             Capsule()
-                                .fill(Color.white.opacity(0.05))
-                                .overlay(Capsule().stroke(Color.white.opacity(0.22), lineWidth: 0.5))
+                                .fill(Color.primary.opacity(colorScheme == .dark ? 0.06 : 0.05))
+                                .overlay(Capsule().stroke(MetallicTheme.badgeStroke, lineWidth: 0.5))
                         )
 
                     Spacer()
 
-                    Button {
+                    LiquidGlassIconButton(
+                        systemImage: "plus",
+                        variant: .prominent,
+                        iconSize: 12,
+                        dimension: 24,
+                        shape: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    ) {
                         model.sheet = .newSubscription
-                    } label: {
-                        Image(systemName: "plus")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(MetallicTheme.darkText)
-                            .frame(width: 24, height: 24)
-                            .background(
-                                ZStack {
-                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                        .fill(MetallicTheme.prominentGradient)
-                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                        .fill(MetallicTheme.anisotropicSheen())
-                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                        .strokeBorder(MetallicTheme.metallicRimBorder, lineWidth: 0.8)
-                                }
-                            )
                     }
-                    .buttonStyle(.plain)
                     .help("添加订阅")
                 }
                 .padding(.horizontal, 16)
@@ -633,9 +646,12 @@ struct SubscriptionsSectionView: View {
                 .padding(.horizontal, 8)
                 .padding(.vertical, 6)
                 .background(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(Color.black.opacity(0.18))
-                        .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).stroke(Color.white.opacity(0.10), lineWidth: 0.6))
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(colorScheme == .dark ? Color.black.opacity(0.22) : Color.white.opacity(0.72))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .strokeBorder(MetallicTheme.badgeStroke, lineWidth: 0.6)
+                        )
                 )
                 .padding(.horizontal, 14)
                 .padding(.bottom, 10)
@@ -669,7 +685,7 @@ struct SubscriptionsSectionView: View {
                 }
             }
             .frame(width: 270)
-            .background(Color.black.opacity(0.10))
+            .background(colorScheme == .dark ? Color.black.opacity(0.14) : Color.white.opacity(0.32))
 
             Divider().opacity(0.25)
 
@@ -708,14 +724,7 @@ struct SubscriptionSidebarItem: View {
         .buttonStyle(.plain)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
-            Group {
-                if isSelected {
-                    LiquidGlassBackground(radius: 8, showsSheen: true, bevelWidth: 1.0, hasShadow: false)
-                } else if isHovered {
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(Color.white.opacity(0.04))
-                }
-            }
+            SidebarSelectionFill(selected: isSelected, hovered: isHovered)
         )
         .onHover { isHovered = $0 }
         .contextMenu {
@@ -733,6 +742,7 @@ enum SettingsCategory: String, CaseIterable, Identifiable {
     case dsh = "dsh"
     case network = "network"
     case privacy = "privacy"
+    case notifications
     case about = "about"
 
     var id: String { rawValue }
@@ -743,6 +753,7 @@ enum SettingsCategory: String, CaseIterable, Identifiable {
         case .dsh: return "DSH 工作台"
         case .network: return "网络与代理"
         case .privacy: return "隐私与指纹防护"
+        case .notifications: return "系统通知"
         case .about: return "关于 Safarier"
         }
     }
@@ -753,6 +764,7 @@ enum SettingsCategory: String, CaseIterable, Identifiable {
         case .dsh: return "key"
         case .network: return "network"
         case .privacy: return "shield.lefthalf.filled"
+        case .notifications: return "bell"
         case .about: return "info.circle"
         }
     }
@@ -763,6 +775,7 @@ enum SettingsCategory: String, CaseIterable, Identifiable {
         case .dsh: return "查看当前启动 Token"
         case .network: return "sing-box 核心进程与节点转发"
         case .privacy: return "Safari 原生反指纹扰动防护"
+        case .notifications: return "macOS 与 DSH 消息提醒"
         case .about: return "版本 1.0.1 · 通用架构"
         }
     }
@@ -772,6 +785,7 @@ struct SettingsSectionView: View {
     @ObservedObject var model: ManagerModel
     @State private var category: SettingsCategory = .jev
     @State private var searchText = ""
+    @Environment(\.colorScheme) private var colorScheme
 
     private var filteredCategories: [SettingsCategory] {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -798,8 +812,8 @@ struct SettingsSectionView: View {
                         .padding(.vertical, 1.5)
                         .background(
                             Capsule()
-                                .fill(Color.white.opacity(0.05))
-                                .overlay(Capsule().stroke(Color.white.opacity(0.22), lineWidth: 0.5))
+                                .fill(Color.primary.opacity(colorScheme == .dark ? 0.06 : 0.05))
+                                .overlay(Capsule().stroke(MetallicTheme.badgeStroke, lineWidth: 0.5))
                         )
 
                     Spacer()
@@ -828,9 +842,12 @@ struct SettingsSectionView: View {
                 .padding(.horizontal, 8)
                 .padding(.vertical, 6)
                 .background(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(Color.black.opacity(0.18))
-                        .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).stroke(Color.white.opacity(0.10), lineWidth: 0.6))
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(colorScheme == .dark ? Color.black.opacity(0.22) : Color.white.opacity(0.72))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .strokeBorder(MetallicTheme.badgeStroke, lineWidth: 0.6)
+                        )
                 )
                 .padding(.horizontal, 14)
                 .padding(.bottom, 10)
@@ -867,14 +884,15 @@ struct SettingsSectionView: View {
                             }
                         }
 
-                        if filtered.contains(.about) {
+                        if filtered.contains(.about) || filtered.contains(.notifications) {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("系统")
                                     .font(.system(size: 10.5, weight: .semibold))
                                     .foregroundStyle(.secondary)
                                     .padding(.horizontal, 10)
 
-                                settingsItem(.about)
+                                if filtered.contains(.notifications) { settingsItem(.notifications) }
+                                if filtered.contains(.about) { settingsItem(.about) }
                             }
                         }
 
@@ -895,7 +913,7 @@ struct SettingsSectionView: View {
                 }
             }
             .frame(width: 270)
-            .background(Color.black.opacity(0.10))
+            .background(colorScheme == .dark ? Color.black.opacity(0.14) : Color.white.opacity(0.32))
 
             Divider().opacity(0.25)
 
@@ -910,6 +928,8 @@ struct SettingsSectionView: View {
                     NetworkSettingsDetailView(model: model)
                 case .privacy:
                     PrivacySettingsDetailView()
+                case .notifications:
+                    NotificationSettingsView()
                 case .about:
                     AboutSettingsDetailView()
                 }
@@ -941,24 +961,11 @@ struct SettingsSidebarItem: View {
         Button(action: action) {
             HStack(spacing: 10) {
                 ZStack {
-                    if isSelected {
-                        RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            .fill(MetallicTheme.prominentGradient)
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                    .strokeBorder(MetallicTheme.metallicRimBorder, lineWidth: 0.8)
-                            )
-                    } else {
-                        RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            .fill(Color.white.opacity(0.06))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                    .strokeBorder(Color.white.opacity(0.12), lineWidth: 0.8)
-                            )
-                    }
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(Color.primary.opacity(isSelected ? 0.075 : 0.04))
                     Image(systemName: item.systemImage)
                         .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(isSelected ? MetallicTheme.darkText : .secondary)
+                        .foregroundStyle(isSelected ? Color.primary : Color.secondary)
                 }
                 .frame(width: 28, height: 28)
 
@@ -976,14 +983,7 @@ struct SettingsSidebarItem: View {
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
             .background(
-                Group {
-                    if isSelected {
-                        LiquidGlassBackground(radius: 8, showsSheen: true, bevelWidth: 1.0, hasShadow: false)
-                    } else if isHovered {
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .fill(Color.white.opacity(0.04))
-                    }
-                }
+                SidebarSelectionFill(selected: isSelected, hovered: isHovered)
             )
             .contentShape(Rectangle())
         }

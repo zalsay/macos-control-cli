@@ -7,6 +7,7 @@ public struct ControlOptions: Equatable, Sendable {
 }
 public enum ControlOperation: Equatable, Sendable, CustomStringConvertible, CustomDebugStringConvertible {
     case help, daemonStart, daemonServe, daemonStop, status, capabilities
+    case batchFromStdin
     case authorizationRequest, authorizationStatus(requestID: UUID)
     case connect(profileID: UUID), state(connection: UUID), observe(connection: UUID), navigate(connection: UUID, url: URL)
     case clickTarget(connection: UUID, target: String)
@@ -50,6 +51,10 @@ public enum ControlCLIParser {
         let options = ControlOptions(applicationPath: globals["--app"], runtimePath: globals["--runtime"])
         if rest.isEmpty || rest == ["help"] || rest == ["--help"] || rest == ["-h"] { return ParsedControlCommand(options: options, operation: .help) }
         let command = rest.removeFirst()
+        if command == "batch" {
+            guard rest == ["--json-stdin"] else { throw ControlError.invalidRequest }
+            return ParsedControlCommand(options: options, operation: .batchFromStdin)
+        }
         if command == "daemon" {
             guard rest.count == 1 else { throw ControlError.invalidRequest }
             let op: ControlOperation

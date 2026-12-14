@@ -4,7 +4,7 @@ import Darwin
 /// 网站登录凭据：域名、用户名、密码。
 public struct WebCredential: Codable, Equatable, Identifiable, Sendable {
     public let id: UUID
-    /// 归属域名（小写，如 "github.com" 或 "example.com:8080"）
+    /// 小写域名（Runner）或完整网站来源（Manager 固定页）。
     public var domain: String
     /// 用户名 / 账号 / 邮箱
     public var username: String
@@ -78,17 +78,23 @@ public final class WebCredentialStore: @unchecked Sendable {
         }
     }
 
+    public enum Scope: Sendable {
+        case browserProfile
+        case managerCustomPage
+    }
+
     private static let emptyRevision = UUID(uuidString: "00000000-0000-0000-0000-000000000000")!
     private let workspace: SafarierWorkspace?
     private let profileID: UUID
     private let isEphemeral: Bool
+    private let scope: Scope
 
     // 内存存储（用于 Ephemeral 模式或测试）
     private var memorySnapshot = Snapshot(revision: emptyRevision, items: [], neverSaveDomains: [])
     private let memoryLock = NSLock()
 
     private var directory: URL? {
-        workspace?.root.appendingPathComponent("credentials", isDirectory: true)
+        workspace?.root.appendingPathComponent(scope == .managerCustomPage ? "custom-page-credentials" : "credentials", isDirectory: true)
     }
 
     private var dataURL: URL? {
@@ -99,10 +105,11 @@ public final class WebCredentialStore: @unchecked Sendable {
         directory?.appendingPathComponent(profileID.uuidString + ".lock")
     }
 
-    public init(workspace: SafarierWorkspace?, profileID: UUID, isEphemeral: Bool = false) {
+    public init(workspace: SafarierWorkspace?, profileID: UUID, isEphemeral: Bool = false, scope: Scope = .browserProfile) {
         self.workspace = workspace
         self.profileID = profileID
         self.isEphemeral = isEphemeral
+        self.scope = scope
     }
 
     // MARK: - 文件锁保护
@@ -184,6 +191,7 @@ public final class WebCredentialStore: @unchecked Sendable {
     public func credentials(for domain: String) -> [WebCredential] {
         let clean = domain.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let all = self.all()
+        if scope == .managerCustomPage { return all.filter { $0.domain == clean } }
         return all.filter { cred in
             cred.domain == clean || clean.hasSuffix("." + cred.domain) || cred.domain.hasSuffix("." + clean)
         }

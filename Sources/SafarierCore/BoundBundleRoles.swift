@@ -4,7 +4,7 @@ import Foundation
 enum BoundBundleRole { case main, runner }
 
 struct BoundBundleRoles {
-    #if SAFARIER_INTERNAL_TEST_APP && SAFARIER_BOUND_LOCAL_CANDIDATE
+    #if SAFARIER_BOUND_LOCAL_RELEASE || (SAFARIER_INTERNAL_TEST_APP && SAFARIER_BOUND_LOCAL_CANDIDATE)
     static let mainExecutableLeaf = "Safarier AI"
     static let runnerExecutableLeaf = "Safarier AI Browser"
     #else

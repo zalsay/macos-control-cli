@@ -120,6 +120,7 @@ struct ProfileEditorView: View {
             // 背景磨砂与深邃外壳
             VisualEffectBackground(material: .hudWindow, blendingMode: .behindWindow)
             contentBackground
+            AmbientLiquidBackdrop()
 
             VStack(spacing: 0) {
                 // 顶部横幅
@@ -578,8 +579,10 @@ struct ProfileEditorView: View {
 
             Spacer(minLength: 0)
 
-            Button("取消", role: .cancel) { dismiss() }
-                .keyboardShortcut(.cancelAction)
+            LiquidGlassButton(title: "取消", systemImage: nil, variant: .regular, size: .regular) {
+                dismiss()
+            }
+            .keyboardShortcut(.cancelAction)
 
             LiquidGlassButton(
                 title: original == nil ? "创建环境" : "保存修改",

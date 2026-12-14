@@ -109,6 +109,13 @@ enum ManagerCLI {
         let request: Bool
         do { request = try ControlAuthorization.parse(arguments) }
         catch { printError("用法：sfa authorize [--request]"); return 64 }
+        let reply = authorizationReceipt(request: request)
+        do { print(String(decoding: try reply.jsonData(), as: UTF8.self)) }
+        catch { return 1 }
+        return reply.status == "allowed" ? 0 : 1
+    }
+
+    static func authorizationReceipt(request: Bool) -> ControlAuthorization.Reply {
         var reply = ControlAuthorization.Reply(status: "unavailable", osStatus: nil)
         do {
             try waitForMainActorTask {
@@ -119,9 +126,7 @@ enum ManagerCLI {
         } catch {
             // Identity capture failed before the permission API; do not invent an OSStatus.
         }
-        do { print(String(decoding: try reply.jsonData(), as: UTF8.self)) }
-        catch { return 1 }
-        return reply.status == "allowed" ? 0 : 1
+        return reply
     }
 
     // MARK: - profile

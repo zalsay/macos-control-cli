@@ -7,16 +7,18 @@ import SafarierControlSupport
 struct ManagerExitTarget: Hashable {
     enum Role: Hashable { case runner, daemon(String), dsh, proxy, client }
     let pid: Int32, version: UInt32, executable: String, role: Role
-    var label: String {
-        let name: String
+    var displayName: String {
         switch role {
-        case .runner: name = "Runner 浏览器"
-        case .daemon(let runtime): name = "SFA 服务（\(runtime.debugDescription)）"
-        case .dsh: name = "本 Manager 启动的 DSH"
-        case .proxy: name = "浏览器代理"
-        case .client: name = "Safarier 辅助进程"
+        case .runner: return "Runner 浏览器"
+        case .daemon: return "SFA 服务"
+        case .dsh: return "本 Manager 启动的 DSH"
+        case .proxy: return "浏览器代理"
+        case .client: return "Safarier 辅助进程"
         }
-        return "\(name) · PID \(pid)"
+    }
+    var displayDetail: String? {
+        guard case .daemon(let runtime) = role else { return nil }
+        return runtime.debugDescription
     }
     var isAlive: Bool { cs_exit_pidversion(pid) == version && ManagerExitInventory.path(pid) == executable }
     func signal(_ number: Int32) { if isAlive { _ = cs_exit_signal(pid, version, number) } }

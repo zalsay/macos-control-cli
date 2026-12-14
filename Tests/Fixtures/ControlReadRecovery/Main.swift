@@ -27,7 +27,7 @@ import Foundation
         let delay: Duration = ["validation-race", "early-reply"].contains(mode) ? .milliseconds(300) : .zero
         let client = AutomationRunnerClient.fixture(registered: registered, validationDelay: delay, sendDelay: mode == "early-reply" ? .milliseconds(50) : .zero)
         let target = await client.fixtureTarget()
-        if mode == "release" {
+        if mode == "release" || mode == "registered-release" {
             let open = AutomationRequest(version: 1, requestID: UUID(), sessionID: nil, action: .openSession(profileID: target.profileID))
             let opening = send(client, open, timeout: 2)
             try await ready(client, open.requestID)
@@ -52,7 +52,7 @@ import Foundation
         }
         try expectFailure(result, mode == "cancel" ? .cancelled : .timeout)
         try check(await !client.fixtureClosed(), "read timeout/cancel closed channel")
-        if mode == "release" {
+        if mode == "release" || mode == "registered-release" {
             let transfer = UUID()
             let receipt = ControlReleaseReceipt(target: target, transferID: transfer, inputReleased: true, artifactsCleaned: true, browserRetained: true, manualInteractionEnabled: true)
             let stages: [(AutomationAction, AutomationResult)] = [
@@ -65,7 +65,13 @@ import Foundation
                 try check(await client.fixtureDeliver(AutomationReply(requestID: command.requestID, outcome: .success(value))), "release reply rejected")
                 guard case .success = await pending.value else { throw Failure(message: "release caller failed") }
             }
-            _ = try await client.takeValidatedReleasedOwner(matching: receipt)
+            if mode == "registered-release" {
+                try expectFailure(await send(client, request(.screenshot)).value, .runnerExited)
+                try await client.confirmRegisteredRelease(matching: receipt)
+                try check(await client.fixtureTransportOpen(), "Manager closed the transport before the root drain")
+                await client.finishRegisteredReleaseTransport()
+                try check(await !client.fixtureTransportOpen(), "Manager did not retire the transport after drain")
+            } else { _ = try await client.takeValidatedReleasedOwner(matching: receipt) }
             try check(await client.fixtureClosed(), "validated handoff did not complete")
             try check(await !client.fixturePending(first.requestID), "retired read blocked handoff cleanup")
             print("PASS", mode); return

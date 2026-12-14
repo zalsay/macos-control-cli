@@ -268,11 +268,13 @@ extension NSWindowTab {
 public struct FaviconImageView: View {
     let url: URL
     var size: CGFloat = 16
+    private let cachedOnly: Bool
     @State private var image: NSImage?
 
-    public init(url: URL, size: CGFloat = 16) {
+    public init(url: URL, size: CGFloat = 16, cachedOnly: Bool = false) {
         self.url = url
         self.size = size
+        self.cachedOnly = cachedOnly
     }
 
     public var body: some View {
@@ -293,6 +295,9 @@ public struct FaviconImageView: View {
         }
         .onAppear { load() }
         .onChange(of: url) { _, _ in load() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            if cachedOnly { load() }
+        }
         .onReceive(NotificationCenter.default.publisher(for: FaviconService.didUpdateFaviconNotification)) { notif in
             if let host = notif.userInfo?["host"] as? String, host == url.host?.lowercased() {
                 load()
@@ -303,6 +308,12 @@ public struct FaviconImageView: View {
     private func load() {
         if let cached = FaviconService.shared.getFavicon(for: url) {
             self.image = cached
+            return
+        }
+        // In the Manager's sidebar, read the icon saved by the separate browser Runner.
+        // Merely saving a URL should not contact that site or an icon service.
+        guard !cachedOnly else {
+            image = nil
             return
         }
         FaviconService.shared.loadFavicon(for: url) { img in

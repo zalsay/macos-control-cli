@@ -567,9 +567,8 @@ final class ManagerHostDaemonService: ManagerHostServicing {
         await Task.detached(priority: .utility) { socketExists(path) }.value
     }
 
-    /// Start decisions share ControlRuntime's lock and fail closed on stale
-    /// sockets not proven by a prior lock-owning daemon. This runs off the UI
-    /// actor because the bounded lock wait may last briefly during stop/start.
+    /// Share the listener lifetime lock; the daemon performs cleanup only after
+    /// checking the same inactive endpoint. Keep the bounded probe off the UI actor.
     nonisolated private static func startupSocketState(_ runtimePath: String) async throws -> ControlRuntime.StartupSocketState? {
         do {
             return try await Task.detached(priority: .utility) {
@@ -579,7 +578,7 @@ final class ManagerHostDaemonService: ManagerHostServicing {
                 return try runtime.startupSocketState(lockedBy: lock)
             }.value
         } catch {
-            throw ManagerHostFailure.unavailable("runtime socket 无法通过目录、inode 与持久 owner pin 验证；Manager 不会删除或接管该路径。请确认 Host 状态后重试。")
+            throw ManagerHostFailure.unavailable("runtime socket 无法确认是当前私有运行目录中的停用端点；Manager 不会删除或接管该路径。请确认 Host 状态后重试。")
         }
     }
 

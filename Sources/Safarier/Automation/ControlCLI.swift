@@ -47,6 +47,7 @@ enum ControlCLI {
       status | capabilities
       authorization-request
       authorization-status --request AUTHORIZATION_REQUEST_UUID
+      batch --json-stdin
       connect --profile PROFILE_UUID
       state|observe|cancel|disconnect|release --connection CONNECTION_UUID
       navigate --connection CONNECTION_UUID --url ABSOLUTE_URL
@@ -59,6 +60,7 @@ enum ControlCLI {
       press --connection CONNECTION_UUID --frame FRAME_UUID --key Enter --wait-navigation
       back --connection CONNECTION_UUID --frame FRAME_UUID
 
+    batch reads one JSON document from stdin; waitMs is a delay between steps, not page readiness.
     Use the same --app and --runtime for every command. observe returns a frame UUID and screenshot path;
     observe also returns optional local Vision OCR; unavailable OCR does not prevent a screenshot.
     click-target sends the target and recognized candidate IDs/text to the configured HTTPS model;
@@ -86,6 +88,8 @@ enum ControlCLI {
             let app = parsed.options.applicationPath ?? Bundle.main.bundleURL.path
             let root = parsed.options.runtimePath ?? (NSHomeDirectory() + "/.safarier-control")
             switch parsed.operation {
+            case .batchFromStdin:
+                return runBatch(applicationPath: app, runtimePath: root)
             case .daemonServe:
                 try ControlDaemon.serve(applicationPath: app, runtimePath: root)
                 return 0
@@ -113,6 +117,45 @@ enum ControlCLI {
             FileHandle.standardError.write(Data("control: unavailable or invalid request\n".utf8)); return 1
         }
     }
+    private static func runBatch(applicationPath: String, runtimePath: String) -> Int32 {
+        let report: ControlBatchReport
+        do {
+            var input = Data()
+            let limit = AutomationLimits.frameBytes
+            while input.count <= limit {
+                let chunk = try FileHandle.standardInput.read(upToCount: limit + 1 - input.count) ?? Data()
+                if chunk.isEmpty { break }
+                input.append(chunk)
+            }
+            let batch = try ControlBatch.decode(input)
+            if batch.steps.contains(where: { $0.name == "authorize" }) {
+                // The explicit permission request, like the standalone command,
+                // targets the executable's own app; never authorize another path.
+                guard URL(fileURLWithPath: applicationPath).resolvingSymlinksInPath().standardizedFileURL.path == Bundle.main.bundleURL.resolvingSymlinksInPath().standardizedFileURL.path else {
+                    throw ControlError.invalidRequest
+                }
+            }
+            var endpoint: EndpointIdentity?
+            report = ControlBatchExecutor.execute(batch, send: { request in
+                let reply = try exchangeWithEndpointIdentity(request, applicationPath: applicationPath, runtimePath: runtimePath,
+                                                             expectedEndpointIdentity: endpoint)
+                endpoint = reply.endpointIdentity
+                return reply.data
+            }, authorize: {
+                try ManagerCLI.authorizationReceipt(request: true).jsonData()
+            }, wait: { Thread.sleep(forTimeInterval: Double($0) / 1_000) })
+        } catch {
+            report = ControlBatchReport(error: "INVALID_REQUEST")
+        }
+        do {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.withoutEscapingSlashes]
+            FileHandle.standardOutput.write(try encoder.encode(report))
+            FileHandle.standardOutput.write(Data("\n".utf8))
+            return report.status == "ok" ? 0 : 1
+        } catch { return 1 }
+    }
+
     private static func exchange(_ operation: ControlOperation, applicationPath: String, runtimePath: String) throws -> Int32 {
         let request = ControlRequest(requestID: UUID(), operation: operation)
         let data = try exchange(request, applicationPath: applicationPath, runtimePath: runtimePath)
@@ -139,22 +182,20 @@ enum ControlCLI {
         let runtime = try ControlRuntime(path: runtimePath, create: false)
         let (fd, socketPin) = try runtime.connectSocket()
         defer { Darwin.close(fd) }
-        let connectedPeer = try ControlRuntime.peer(fd)
+        let connectedPeer = try ControlCallerAuthorization.peer(fd)
         let endpointIdentity = EndpointIdentity(socket: socketPin, peer: connectedPeer)
         guard expectedEndpointIdentity == nil || expectedEndpointIdentity == endpointIdentity,
               expectedPeerPID == nil || connectedPeer.pid == expectedPeerPID else {
             throw ControlRuntime.Failure.unsafe
         }
-        let pinnedPeerPID = expectedEndpointIdentity?.peer.pid ?? expectedPeerPID
         let diagnosticRequest = request
         NavigationDiagnostic.emit(diagnosticRequest, "cli.request")
         var replyReceived = false
         defer { if !replyReceived { NavigationDiagnostic.emit(diagnosticRequest, "cli.failure", "error") } }
         var validated: ControlBrokerReply?
-        let data = try ControlRuntime.clientExchange(fd, request: request, instance: ControlRuntime.applicationInstance(applicationPath),
-                                                     expectedPeerPID: pinnedPeerPID, validatePath: {
-            try runtime.validateSocket(socketPin)
-        }, validateReply: { bytes in
+        let data = try ControlRuntime.clientExchange(fd, request: request,
+                                                     instance: ControlCallerAuthorization.installationInstance(applicationPath),
+                                                     validateReply: { bytes in
             guard let reply = try? JSONDecoder().decode(ControlBrokerReply.self, from: bytes),
                   reply.version == 1, reply.requestID == request.requestID,
                   (reply.status == "ok" && reply.error == nil) || (reply.status == "error" && reply.error != nil) else {
@@ -204,7 +245,7 @@ enum ControlCLI {
             // particular, a pathname alone never adopts or validates a daemon.
             return try exchange(.status, applicationPath: applicationPath, runtimePath: runtimePath)
         case .absent, .stale(_):
-            break // Only the serving process may recover a proven stale socket.
+            break // Only the serving process may recover the inactive endpoint under its lifetime lock.
         }
 
         let process = Process()

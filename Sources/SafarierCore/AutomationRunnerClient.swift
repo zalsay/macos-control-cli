@@ -277,7 +277,7 @@ public actor AutomationRunnerClient {
                 #if SAFARIER_BOUND_LOCAL_CANDIDATE
                 hoverCoreTrace("client.reader_eof", "eof")
                 #endif
-                await self?.failConnection(.runnerExited, source: "client.reader_eof")
+                await self?.handleReaderEOF()
             } catch {
                 #if SAFARIER_BOUND_LOCAL_CANDIDATE
                 hoverCoreTrace("client.reader_catch", "read_error")
@@ -286,12 +286,21 @@ public actor AutomationRunnerClient {
             }
         }
     }
+    private func handleReaderEOF() {
+        // The Runner closes its side only after final post-write verification.
+        // EOF alone is not success; the Manager must still confirm root drain.
+        guard !awaitingRegisteredReleaseDrain else { return }
+        failConnection(.runnerExited, source: "client.reader_eof")
+    }
+    private var awaitingRegisteredReleaseDrain: Bool {
+        fixtureContext.registrationNonce != nil && (validatedRelease != nil || releasedOwnerTaken)
+    }
     private func isReserved(_ action: AutomationAction) -> Bool {
         switch action { case .cancel, .closeSession, .releaseControl, .commitControlRelease: return true; default: return false }
     }
     public func request(_ request: AutomationRequest, timeoutSeconds: Double = AutomationLimits.actionSeconds) async throws -> AutomationReply {
         guard Self.validTimeout(timeoutSeconds) else { throw AutomationError(code: .invalidRequest) }
-        guard !closed else { throw AutomationError(code: .runnerExited) }
+        guard !closed, !awaitingRegisteredReleaseDrain else { throw AutomationError(code: .runnerExited) }
         let reserved = isReserved(request.action)
         // Keep two correlation tombstones for cleanup. At the hard limit the
         // channel is closed: no cleanup or other request can be safely correlated.
@@ -730,14 +739,21 @@ public actor AutomationRunnerClient {
     }
     public func confirmRegisteredRelease(matching receipt: ControlReleaseReceipt) throws {
         guard fixtureContext.registrationNonce != nil else { throw AutomationError(code: .backendUnavailable) }
-        try consumeValidatedRelease(receipt)
+        try consumeValidatedRelease(receipt, waitForDrain: true)
     }
-    private func consumeValidatedRelease(_ receipt: ControlReleaseReceipt) throws {
+    public func finishRegisteredReleaseTransport() {
+        guard fixtureContext.registrationNonce != nil, releasedOwnerTaken, closed else { return }
+        closeReleasedTransport()
+    }
+    private func consumeValidatedRelease(_ receipt: ControlReleaseReceipt, waitForDrain: Bool = false) throws {
         guard !closed, !releasedOwnerTaken,
               pending.values.allSatisfy({ $0.continuation == nil && canRetireRead($0) }), validatedRelease == receipt,
               receipt.target == boundTarget, owner.isRunning else { throw AutomationError(code: .indeterminateResult, sideEffects: .possible) }
         releasedOwnerTaken = true; validatedRelease = nil; closed = true
         for id in Array(pending.keys) { _ = removePending(id) }
+        if !waitForDrain { closeReleasedTransport() }
+    }
+    private func closeReleasedTransport() {
         channel.close()
         let context = fixtureContext
         context.stopFromClient(.cancelled)

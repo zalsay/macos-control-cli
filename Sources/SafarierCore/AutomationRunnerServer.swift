@@ -156,6 +156,7 @@ public actor AutomationRunnerServer {
         let bytes: Data
         let reserved: Bool
         let admission: SealedWriteAdmission?
+        let endsRegisteredGeneration: Bool
     }
     private var queuedWrites: [QueuedWrite] = []
     private var ordinaryWrites = 0
@@ -175,6 +176,23 @@ public actor AutomationRunnerServer {
     private var seamLifetimeEnd: UInt64?
     private var started = false
     private var stopped = false
+    private var registeredReleaseWritten = false
+    private var completedRegisteredRelease = false
+    #if SAFARIER_CONTROL_TESTING
+    private var registeredReleaseTestWriteGate: (@Sendable () async -> Void)?
+    // Exercise the same framed writer/reader and terminal state with a local
+    // socket pair, without minting a real identity or launching a browser.
+    func testRegisteredReleaseWriteGate(_ gate: @escaping @Sendable () async -> Void) {
+        precondition(!started && !fixtureInstallAttempted)
+        registeredReleaseTestWriteGate = gate
+    }
+    #endif
+    private var usesRegisteredReleaseDrain: Bool {
+        #if SAFARIER_CONTROL_TESTING
+        if registeredReleaseTestWriteGate != nil && fixtureContext == nil { return true }
+        #endif
+        return fixtureContext?.registrationNonce != nil
+    }
     #if SAFARIER_BOUND_LOCAL_CANDIDATE
     private var hoverMoveIDs: Set<UUID> = []
     private var hoverFirstFailureLogged = false
@@ -221,7 +239,7 @@ public actor AutomationRunnerServer {
                 let response = try AutomationHandshakeCodec.makeResponse(challenge, runnerInstanceID: runnerInstanceID, runnerPID: getpid())
                 try await AutomationChannelDeadline.run(channel: channel, seconds: idleSeconds) { try await self.channel.send(response) }
                 return try await self.requestLoop(receive: { try await self.channel.receive() }, checkDisconnect: false)
-            } catch { return 1 }
+            } catch { return completedRegisteredRelease && !Task.isCancelled ? 0 : 1 }
         }, onCancel: { channel.close() })
         stop()
         return result
@@ -328,6 +346,9 @@ public actor AutomationRunnerServer {
     // A bound EOF is normal only if no revocation, terminal failure or cancellation
     // has already won. Unbound v1 retains its original EOF behavior.
     private func requestLoopEOFStatus() -> Int32 {
+        // Only the server's validated final write can deliberately end a
+        // registered release. It closes the local read to wake this loop.
+        if completedRegisteredRelease, !Task.isCancelled { return 0 }
         guard let context = fixtureContext else { return 0 }
         guard !stopped, !Task.isCancelled, channel.isLocallyOpen(), fixtureFailure == nil else { return 1 }
         do { try context.revocation.check(); return 0 } catch { return 1 }
@@ -458,6 +479,15 @@ public actor AutomationRunnerServer {
         guard await handlerCheck("enqueue", id: requestID) else { return }
         if seamLifetimeEnd != nil { do { try requireSeamCommit() } catch { stop(); return } }
         guard !stopped, !diagnosticWriting, tasks[requestID] != nil else { return }
+        let endsRegisteredGeneration: Bool
+        if usesRegisteredReleaseDrain,
+           case .commitControlRelease(let transferID) = request.action,
+           case .success(.controlReleased(let receipt)) = outcome,
+           receipt.transferID == transferID, receipt.target.profileID == profileID,
+           receipt.target.runnerInstanceID == runnerInstanceID,
+           receipt.inputReleased, receipt.artifactsCleaned, receipt.browserRetained, receipt.manualInteractionEnabled {
+            endsRegisteredGeneration = true
+        } else { endsRegisteredGeneration = false }
         #if SAFARIER_BOUND_LOCAL_CANDIDATE
         var hoverOutcomePhase = "server.encode_failure"
         #endif
@@ -477,7 +507,8 @@ public actor AutomationRunnerServer {
                 admission = try mintWrite(bytes, deadline: deadline, cap: idleSeconds, kind: .response(requestID))
             } else { admission = nil }
             NavigationDiagnostic.emit(request, "runner.reply.queued", NavigationDiagnostic.result(outcome))
-            queuedWrites.append(QueuedWrite(id: requestID, bytes: bytes, reserved: reserved.contains(requestID), admission: admission))
+            queuedWrites.append(QueuedWrite(id: requestID, bytes: bytes, reserved: reserved.contains(requestID),
+                                          admission: admission, endsRegisteredGeneration: endsRegisteredGeneration))
             scheduleWrites()
         } catch {
             #if SAFARIER_BOUND_LOCAL_CANDIDATE
@@ -493,6 +524,9 @@ public actor AutomationRunnerServer {
             if write.reserved { reservedWrites += 1 } else { ordinaryWrites += 1 }
             let channel = self.channel, timeout = idleSeconds, cutoff = seamLifetimeEnd
             let admission = write.admission
+            #if SAFARIER_CONTROL_TESTING
+            let testGate = write.endsRegisteredGeneration ? registeredReleaseTestWriteGate : nil
+            #endif
             #if SAFARIER_BOUND_LOCAL_CANDIDATE
             let hoverIsMove = hoverMoveIDs.contains(write.id)
             #endif
@@ -512,6 +546,9 @@ public actor AutomationRunnerServer {
                     }
                     #if SAFARIER_BOUND_LOCAL_CANDIDATE
                     if hoverIsMove { hoverCoreTrace("server.move_write_after") }
+                    #endif
+                    #if SAFARIER_CONTROL_TESTING
+                    if let testGate { await testGate() }
                     #endif
                     guard await self?.handlerCheck("write-after", id: write.id, deadline: admission?.deadline) == true else { return }
                     await self?.writeFinished(write, success: true)
@@ -538,6 +575,14 @@ public actor AutomationRunnerServer {
         #endif
         tasks.removeValue(forKey: write.id)
         ordinary.remove(write.id); reserved.remove(write.id)
+        // Let already-admitted replies finish their own post-write checks as
+        // well; receiving those frames does not imply their writer has retired.
+        if write.endsRegisteredGeneration { registeredReleaseWritten = true }
+        if registeredReleaseWritten, tasks.isEmpty, queuedWrites.isEmpty {
+            completedRegisteredRelease = true
+            stop()
+            return
+        }
         scheduleWrites()
     }
 }
@@ -753,7 +798,8 @@ extension AutomationRunnerServer {
             #if SAFARIER_BOUND_LOCAL_CANDIDATE
             if diagnosticEnabled { boundServerTrace(diagnosticPhase, diagnosticStart, boundServerError(error)) }
             #endif
-            stop(); return 1
+            let released = completedRegisteredRelease && !Task.isCancelled
+            stop(); return released ? 0 : 1
         }
     }
 }
@@ -870,7 +916,7 @@ private actor FixtureContext {
         trace?.begin(.selfIdentity)
         try bridge.checkSelf(deadline: deadline)
         trace?.success()
-        #if !SAFARIER_INTERNAL_TEST_APP
+        #if !SAFARIER_INTERNAL_TEST_APP && !SAFARIER_BOUND_LOCAL_RELEASE
         trace?.begin(.resources)
         try bridge.checkResources(deadline: deadline)
         trace?.success()
@@ -1087,7 +1133,7 @@ actor ControllerGenerationContext {
             try checkOpen(deadline)
             stage = .selfCheck
             try bridge.checkSelf(deadline: deadline)
-            #if !SAFARIER_INTERNAL_TEST_APP
+            #if !SAFARIER_INTERNAL_TEST_APP && !SAFARIER_BOUND_LOCAL_RELEASE
             stage = .resources
             try bridge.checkResources(deadline: deadline)
             #endif

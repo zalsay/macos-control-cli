@@ -272,6 +272,18 @@ final class DshService: ObservableObject {
     @Published private(set) var cachedWebView: WKWebView?
     private var webNavigation: DshWebNavigation?
 
+    private var notificationBridge: DshNotificationBridge?
+    private func configureNotifications(_ env: inout [String: String]) {
+        notificationBridge?.stop()
+        env.removeValue(forKey: "SAFARIER_NOTIFY_SOCKET")
+        env.removeValue(forKey: "SAFARIER_NOTIFY_CAPABILITY")
+        do {
+            notificationBridge = try DshNotificationBridge { title, body in
+                await ManagerNotifications.shared.send(title: title, body: body)
+            }
+            notificationBridge?.configure(&env)
+        } catch { logs.append("本机通知通道不可用；DSH 其他功能不受影响。") }
+    }
     private var process: Process?
     private var stdoutPipe: Pipe?
     private var stderrPipe: Pipe?
@@ -442,6 +454,7 @@ final class DshService: ObservableObject {
         env.removeValue(forKey: "https_proxy")
         env.removeValue(forKey: "HTTPS_PROXY")
 
+        configureNotifications(&env)
         proc.environment = env
 
         let outPipe = Pipe()
@@ -481,6 +494,7 @@ final class DshService: ObservableObject {
         do {
             try proc.run()
         } catch {
+            notificationBridge?.stop(); notificationBridge = nil
             status = .failed("启动失败：\(error.localizedDescription)")
         }
         #endif
@@ -500,6 +514,7 @@ final class DshService: ObservableObject {
         portWait?.cancel()
         portWait = nil
         stopLANProxy()
+        notificationBridge?.stop(); notificationBridge = nil
         cachedWebView?.stopLoading()
         cachedWebView?.removeFromSuperview()
         cachedWebView = nil
@@ -628,6 +643,7 @@ final class DshService: ObservableObject {
         }
         env["DSH_HOME"] = home.path
         env["DSH_AGENTS_HOME"] = agents.path
+        configureNotifications(&env)
         proc.environment = env
         let out = Pipe(), err = Pipe()
         proc.standardOutput = out; proc.standardError = err
@@ -675,6 +691,7 @@ final class DshService: ObservableObject {
             err.fileHandleForReading.readabilityHandler = nil
             controlledProcess = nil
             stdoutPipe = nil; stderrPipe = nil
+            notificationBridge?.stop(); notificationBridge = nil
             status = .failed("启动失败：\(error.localizedDescription)")
             if launchedLease == nil { Task { await release(lease, token: token) } }
         }
@@ -877,6 +894,7 @@ final class DshService: ObservableObject {
 
     private func handleTermination(_ proc: Process) {
         stopLANProxy()
+        notificationBridge?.stop(); notificationBridge = nil
         if let launchReceiptURL { DshNativeLaunchReceipt.remove(at: launchReceiptURL) }
         launchReceiptURL = nil
         cachedWebView?.stopLoading()

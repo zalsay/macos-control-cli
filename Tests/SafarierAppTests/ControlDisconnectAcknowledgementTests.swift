@@ -166,25 +166,20 @@ import SafarierCore
             var fds: [Int32] = [-1, -1]
             XCTAssertEqual(socketpair(AF_UNIX, SOCK_STREAM, 0, &fds), 0)
             let serverFD = fds[0], clientFD = fds[1], instance = UUID()
-            do { _ = try ControlRuntime.peer(serverFD); _ = try ControlRuntime.peer(clientFD) }
-            catch {
-                Darwin.close(serverFD); Darwin.close(clientFD)
-                throw XCTSkip("XCTest host did not pass the real socket peer identity gate")
-            }
             let close = request(.disconnect(connection: connection))
             let server = Task.detached {
                 defer { Darwin.close(serverFD) }
-                let (request, peer, hello) = try ControlRuntime.serverReceive(serverFD, instance: instance)
+                let (request, hello) = try ControlRuntime.serverReceive(serverFD)
                 let (reply, ack) = await broker.handle(request)
                 var received = false
-                do { try ControlRuntime.serverReply(serverFD, reply: reply, peer: peer, hello: hello); received = true } catch { }
+                do { try ControlRuntime.serverReply(serverFD, reply: reply, hello: hello); received = true } catch { }
                 if let ack { await broker.acknowledgement(ack, received: received) }
                 return received
             }
             let client = Task.detached {
                 defer { Darwin.close(clientFD) }
                 if acknowledge {
-                    return try ControlRuntime.clientExchange(clientFD, request: close, instance: instance, validatePath: {}, validateReply: { _ in })
+                    return try ControlRuntime.clientExchange(clientFD, request: close, instance: instance, validateReply: { _ in })
                 }
                 let hello = try ControlProtocol.encodeHello(ControlHello(nonce: UUID(), instance: instance))
                 try ControlRuntime.sendFrame(clientFD, hello)

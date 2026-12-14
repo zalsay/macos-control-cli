@@ -143,6 +143,10 @@ enum RunnerPreparation {
             self.identity = identity
         }
 
+        func requestStop() {
+            if let manager, let identity { try? manager.requestStopOwned(identity) }
+        }
+
         func close() async -> Bool {
             if let closeResult { return closeResult }
             if let closeTask { return await closeTask.value }
@@ -169,7 +173,7 @@ enum RunnerPreparation {
         }
     }
 
-    private struct OwnedOutbound {
+    struct OwnedOutbound {
         let profile: Profile
         let proxy: ProxySettings?
         let directBridge: SingboxProcessManager.DirectBridge?
@@ -178,19 +182,25 @@ enum RunnerPreparation {
         let resources: OwnedResources
     }
 
-    /// Shared controlled preparation; retains the exact owned local bridge.
     private static func prepareOwnedOutbound(plan: RunnerPreparationPlan, workspace: SafarierWorkspace) async throws -> OwnedOutbound {
-        var effective = plan.profile
-        var proxy = plan.proxy
+        try await prepareOwnedOutbound(profile: plan.profile, proxy: plan.proxy, boundNode: plan.boundNode, workspace: workspace)
+    }
+
+    /// Prepare the outbound without starting a browser or changing process-wide settings.
+    static func prepareOwnedOutbound(profile: Profile, proxy configuredProxy: ProxySettings?,
+                                     boundNode: (subscription: Subscription, node: SubscriptionNode)?,
+                                     workspace: SafarierWorkspace, useSystemProxy: Bool = false) async throws -> OwnedOutbound {
+        var effective = profile
+        var proxy = configuredProxy
         var directBridge: SingboxProcessManager.DirectBridge?
         var details: [String: Any] = proxy.map { ["kind": "proxy", "name": $0.name] } ?? ["kind": "direct"]
         var description = proxy.map { "代理「\($0.name)」（\($0.kind.rawValue) \($0.host):\($0.port)）" } ?? "直连"
         var resources = OwnedResources()
-        if let bound = plan.boundNode {
+        if let bound = boundNode {
             let engine = bound.node.proxyEngine
             let manager = SingboxProcessManager(engine: engine, stateDirectory: workspace.singboxDirectory, logHandle: FileHandle.standardError)
             let identity = try await startOwnedBridge(using: manager) {
-                try await manager.startOwned(profileID: plan.profile.id, node: bound.node, timeoutSeconds: 10)
+                try await manager.startOwned(profileID: profile.id, node: bound.node, timeoutSeconds: 10)
             }
             resources = OwnedResources(manager: manager, identity: identity)
             effective.proxyID = identity.proxy.id; proxy = identity.proxy
@@ -199,10 +209,14 @@ enum RunnerPreparation {
                        "engine": engine.rawValue, "proxyCorePID": identity.pid,
                        "localProxy": "\(identity.proxy.host):\(identity.proxy.port)"]
             description = "订阅「\(bound.subscription.name)」节点「\(bound.node.name)」（经 \(engine.displayName)）"
+        } else if proxy == nil, useSystemProxy {
+            // With no explicit proxy configuration, WebKit uses the macOS network settings.
+            details = ["kind": "systemProxy"]
+            description = "本机代理"
         } else if proxy == nil {
             let manager = SingboxProcessManager(engine: .mihomo, stateDirectory: workspace.singboxDirectory)
             let (identity, local) = try await startOwnedBridge(using: manager) {
-                try await manager.startOwnedDirect(profileID: plan.profile.id)
+                try await manager.startOwnedDirect(profileID: profile.id)
             }
             resources = OwnedResources(manager: manager, identity: identity)
             directBridge = local

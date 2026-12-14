@@ -1,5 +1,5 @@
 // Only the non-production fixtures require an in-process bundle inventory.
-#if !SAFARIER_INTERNAL_TEST_APP
+#if !SAFARIER_INTERNAL_TEST_APP && !SAFARIER_BOUND_LOCAL_RELEASE
 import Foundation
 import Darwin
 import BinderIdentity

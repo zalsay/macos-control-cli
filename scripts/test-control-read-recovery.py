@@ -17,7 +17,7 @@ source = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / 'Sources/SafarierCor
 client = source.read_text()
 header = client[client.index('public actor AutomationRunnerClient'):client.index('    private init(')]
 timeout = client[client.index('    private static func validTimeout'):client.index('    static func prepareLocksDirectory')]
-methods = client[client.index('    private func isReserved'):]
+methods = client[client.index('    private func handleReaderEOF'):]
 composition = '''
     private init(registered: Bool, validationDelay: Duration, sendDelay: Duration) {
         let transport = AutomationChannel(sendDelay: sendDelay), process = OwnedRunnerProcess()
@@ -33,6 +33,7 @@ composition = '''
     func fixturePending(_ id: UUID) -> Bool { pending[id] != nil }
     func fixtureTarget() -> AutomationTargetIdentity { AutomationTargetIdentity(profileID: profileID, runnerInstanceID: runnerInstanceID, windowID: UUID(), pageID: UUID()) }
     func fixtureClosed() -> Bool { closed }
+    func fixtureTransportOpen() -> Bool { (try? channel.requireOpen(before: UInt64.max)) != nil }
     func fixtureDeliver(_ reply: AutomationReply) async -> Bool { await receiveFrame(try! AutomationCodec.encode(reply)) }
 '''
 generated = OUT / 'Client.swift'
@@ -44,5 +45,5 @@ subprocess.run(['xcrun', 'swiftc', '-swift-version', '5', '-parse-as-library',
                 *[str(ROOT / 'Sources/SafarierCore' / f) for f in ['SPIFeatures.swift', 'AutomationProtocol.swift']],
                 str(generated), str(fixture / 'Support.swift'), str(fixture / 'Main.swift'),
                 '-o', str(OUT / 'probe')], env=env, check=True, timeout=60)
-for mode in ['timeout', 'cancel', 'validation-race', 'early-reply', 'release', 'unknown', 'wrong-kind', 'legacy', 'input']:
+for mode in (sys.argv[2:] or ['timeout', 'cancel', 'validation-race', 'early-reply', 'release', 'registered-release', 'unknown', 'wrong-kind', 'legacy', 'input']):
     subprocess.run([str(OUT / 'probe'), mode], check=True, timeout=10)

@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 import SwiftUI
 import SafarierCore
 import SafarierNetwork
@@ -30,12 +31,14 @@ final class ManagerModel: ObservableObject {
         case profile(UUID)
         case subscription(UUID)
         case dshWeb
+        case browser
     }
 
     enum Tab: String, CaseIterable, Identifiable {
         case profiles = "profiles"
         case subscriptions = "subscriptions"
         case dsh = "dsh"
+        case browser = "browser"
         case settings = "settings"
 
         var id: String { rawValue }
@@ -45,6 +48,7 @@ final class ManagerModel: ObservableObject {
         case newProfile
         case editProfile(Profile)
         case newSubscription
+        case editCustomPage(CustomBrowserPage?)
         case jevConfig
 
         var id: String {
@@ -52,6 +56,7 @@ final class ManagerModel: ObservableObject {
             case .newProfile: return "new-profile"
             case .editProfile(let profile): return "edit-\(profile.id.uuidString)"
             case .newSubscription: return "new-subscription"
+            case .editCustomPage(let page): return page.map { "custom-page-\($0.id)" } ?? "new-custom-page"
             case .jevConfig: return "jev-config"
             }
         }
@@ -72,6 +77,7 @@ final class ManagerModel: ObservableObject {
     let workspace: SafarierWorkspace
 
     @Published private(set) var profiles: [Profile] = []
+    @Published private(set) var customPages: [CustomBrowserPage] = []
     @Published private(set) var proxies: [ProxySettings] = []
     @Published private(set) var subscriptions: [Subscription] = []
     @Published private(set) var running: Set<UUID> = []
@@ -97,6 +103,8 @@ final class ManagerModel: ObservableObject {
                 if selectedTab != .subscriptions { selectedTab = .subscriptions }
             case .dshWeb:
                 if selectedTab != .dsh { selectedTab = .dsh }
+            case .browser:
+                if selectedTab != .browser { selectedTab = .browser }
             case nil:
                 break
             }
@@ -107,6 +115,9 @@ final class ManagerModel: ObservableObject {
     @Published var message: Message?
     @Published private(set) var hostOperation: ManagerHostAction?
 
+    @Published private(set) var browserSession: ManagerCustomPageSession?
+    var browserStartPage: CustomBrowserPage? { customPages.first }
+    let defaultBrowserProfileID: UUID
     private var monitor: Timer?
     private var activationObserver: NSObjectProtocol?
     private let hostService: any ManagerHostServicing
@@ -114,6 +125,11 @@ final class ManagerModel: ObservableObject {
 
     init(workspace: SafarierWorkspace, hostService: (any ManagerHostServicing)? = nil) {
         self.workspace = workspace
+        let identity = Array(SHA256.hash(data: Data(workspace.root.standardizedFileURL.path.utf8)))
+        defaultBrowserProfileID = UUID(uuid: (
+            identity[0], identity[1], identity[2], identity[3], identity[4], identity[5], identity[6], identity[7],
+            identity[8], identity[9], identity[10], identity[11], identity[12], identity[13], identity[14], identity[15]
+        ))
         self.hostService = hostService ?? ManagerHostDaemonService()
         reload()
         if let firstProfile = profiles.first {
@@ -140,6 +156,8 @@ final class ManagerModel: ObservableObject {
             }
         case .dsh:
             selection = .dshWeb
+        case .browser:
+            openBrowser()
         case .settings:
             break
         }
@@ -160,6 +178,13 @@ final class ManagerModel: ObservableObject {
             if subscriptions != self.subscriptions { self.subscriptions = subscriptions }
         } catch {
             report("读取数据失败", error)
+        }
+        do {
+            let pages = try workspace.customPages.all()
+            if pages != customPages { customPages = pages }
+            if browserSession != nil { prepareBrowser() }
+        } catch {
+            report("读取固定页面失败", error)
         }
         refreshRunningState()
         switch selection {
@@ -196,7 +221,7 @@ final class ManagerModel: ObservableObject {
 
     /// 绑定了这个订阅里某个节点的环境。
     func profiles(using subscription: Subscription) -> [Profile] {
-        profiles.filter { $0.subscriptionID == subscription.id }
+        (profiles + customPages.map(\.browserProfile)).filter { $0.subscriptionID == subscription.id }
     }
 
     func profile(_ id: UUID) -> Profile? { profiles.first { $0.id == id } }
@@ -223,6 +248,42 @@ final class ManagerModel: ObservableObject {
         }
         guard let id = profile.proxyID else { return .direct }
         return proxies.first { $0.id == id }.map(ProxyBinding.proxy) ?? .missing(id)
+    }
+
+    func saveCustomPage(_ page: CustomBrowserPage, isNew: Bool) throws {
+        if isNew { try workspace.customPages.insert(page) }
+        else { try workspace.customPages.update(page) }
+        reload()
+    }
+
+    func openBrowser() {
+        selection = .browser
+        prepareBrowser()
+        if browserSession?.errorText != nil { browserSession?.start() }
+    }
+
+    private func prepareBrowser() {
+        let profile = browserStartPage?.browserProfile ?? Profile(id: defaultBrowserProfileID, name: "浏览器", mode: .persistent)
+        let binding = proxyBinding(for: profile)
+        let useSystemProxy = browserStartPage?.useSystemProxy == true
+        if browserSession?.matches(profile, binding: binding, useSystemProxy: useSystemProxy) == true { return }
+        let previous = browserSession
+        let restoreTabs = previous == nil || previous?.startURL == profile.startURL
+        previous?.close()
+        let session = ManagerCustomPageSession(profile: profile, binding: binding, workspace: workspace,
+                                               restoreTabs: restoreTabs, useSystemProxy: useSystemProxy)
+        browserSession = session
+        session.start()
+    }
+
+    var activeBrowserTab: BrowserWindowController? {
+        guard selectedTab == .browser, sheet == nil else { return nil }
+        return browserSession?.browser?.selectedEmbeddedTab
+    }
+
+    func closeBrowserSession() {
+        browserSession?.close()
+        browserSession = nil
     }
 
     // MARK: - Runner
@@ -544,7 +605,7 @@ final class ManagerModel: ObservableObject {
         guard users.isEmpty else {
             message = Message(
                 title: "订阅「\(subscription.name)」还在使用",
-                detail: "这些环境绑定了它的节点：\(users.map(\.name).joined(separator: "、"))。先在环境里换掉出站再删除。"
+                detail: "以下环境或固定页面使用了它的节点：\(users.map(\.name).joined(separator: "、"))。请先修改对应的出站配置。"
             )
             return
         }

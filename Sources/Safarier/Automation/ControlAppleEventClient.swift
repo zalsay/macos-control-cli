@@ -8,7 +8,20 @@ import SafarierControlSupport
 /// addresses this Manager incarnation without resolving a shared bundle ID.
 @MainActor
 final class ControlAppleEventClient {
-    enum Failure: Error { case unavailable, indeterminate }
+    enum Failure: Error {
+        case unavailable, indeterminate, consentRequired, notPermitted
+
+        static func transport(status: Int32, sent: Bool, phase: UInt32) -> Self {
+            guard !sent else { return .indeterminate }
+            // Identity failures can also return -1743. Only the permission phase
+            // proves this is an authorization refusal, before any business send.
+            if phase == 3 {
+                if status == -1744 { return .consentRequired }
+                if status == -1743 { return .notPermitted }
+            }
+            return .unavailable
+        }
+    }
     private enum DestinationCheck { case current, route, staticIdentity }
 
     private static func diagnostic(_ phase: String, status: Int32, sent: Bool, senderAudit: Bool) {
@@ -38,7 +51,14 @@ final class ControlAppleEventClient {
 
     static func failureLabel(_ error: Error) -> String {
         if let error = error as? AutomationError { return error.code.rawValue }
-        if let error = error as? Failure { return error == .unavailable ? "sender_unavailable" : "sender_indeterminate" }
+        if let error = error as? Failure {
+            switch error {
+            case .unavailable: return "sender_unavailable"
+            case .indeterminate: return "sender_indeterminate"
+            case .consentRequired: return "sender_consent_required"
+            case .notPermitted: return "sender_not_permitted"
+            }
+        }
         if error is CancellationError { return "cancellation_error" }
         if error is DecodingError { return "decoding_error" }
         if error is EncodingError { return "encoding_error" }
@@ -61,7 +81,7 @@ final class ControlAppleEventClient {
     init(applicationPath: String) throws {
         let bundleURL = URL(fileURLWithPath: applicationPath, isDirectory: true).resolvingSymlinksInPath().standardizedFileURL
         let expectedID = "sh.safarier.app"
-        #if SAFARIER_INTERNAL_TEST_APP && SAFARIER_BOUND_LOCAL_CANDIDATE
+        #if SAFARIER_BOUND_LOCAL_RELEASE || (SAFARIER_INTERNAL_TEST_APP && SAFARIER_BOUND_LOCAL_CANDIDATE)
         let executableRelative = "Contents/MacOS/Safarier AI"
         #else
         let executableRelative = "Contents/MacOS/Safarier"
@@ -182,7 +202,7 @@ final class ControlAppleEventClient {
         guard result == 0, senderAudit == 1 else {
             NavigationDiagnostic.senderTransportFailure(request, phase: Self.phaseName(phase), status: result)
             Self.diagnostic(Self.phaseName(phase), status: result, sent: sent != 0, senderAudit: senderAudit == 1)
-            throw sent == 0 ? Failure.unavailable : Failure.indeterminate
+            throw Failure.transport(status: result, sent: sent != 0, phase: phase)
         }
         let finalCheck = destinationCheck()
         guard finalCheck == .current, DispatchTime.now().uptimeNanoseconds < deadline else {

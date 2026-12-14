@@ -4,8 +4,12 @@ import SwiftUI
 // MARK: - 亮银铂金与高透液态玻璃设计系统 (Metallic & Crystal Liquid Glass Theme)
 
 public enum MetallicTheme {
-    /// 亮银铂金核心强调色 (Bright Platinum / Silver Specular Accent)
-    public static let accent = Color(red: 0xE6 / 255.0, green: 0xEE / 255.0, blue: 0xFA / 255.0)
+    /// 亮银铂金核心强调色 (自适应深浅外观：深色下为亮铂金 #E6EEFA，浅色下为深钛蓝灰 #2E4668)
+    public static let accent = Color(nsColor: NSColor(name: nil) { appearance in
+        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            ? NSColor(srgbRed: 0xE6 / 255.0, green: 0xEE / 255.0, blue: 0xFA / 255.0, alpha: 1.0)
+            : NSColor(srgbRed: 0x2E / 255.0, green: 0x46 / 255.0, blue: 0x68 / 255.0, alpha: 1.0)
+    })
 
     /// 纯钛镜面高光 (Specular Platinum)
     public static let specularLight = Color(red: 0xFC / 255.0, green: 0xFD / 255.0, blue: 0xFF / 255.0)
@@ -17,45 +21,45 @@ public enum MetallicTheme {
     public static let steelMid = Color(red: 0xC4 / 255.0, green: 0xD0 / 255.0, blue: 0xE2 / 255.0)
 
     /// 金属按钮主文字颜色（深邃钛黑蓝灰，对齐预览图中的「新建环境 +」高对比蚀刻文字）
-    public static let darkText = Color(red: 0x16 / 255.0, green: 0x1C / 255.0, blue: 0x26 / 255.0)
+    public static let darkText = Color(red: 0x14 / 255.0, green: 0x1A / 255.0, blue: 0x24 / 255.0)
 
-    /// 常态：亮银铂金金属光泽渐变（两端色差极小，具备多段拉丝金属高光带）
+    /// 常态：亮银铂金金属光泽渐变（柔和高光过渡，避免塑料感断层）
     public static var prominentGradient: LinearGradient {
         LinearGradient(
             stops: [
-                .init(color: Color(red: 0xDC / 255.0, green: 0xE4 / 255.0, blue: 0xF0 / 255.0), location: 0.00),
-                .init(color: Color(red: 0xF5 / 255.0, green: 0xF8 / 255.0, blue: 0xFD / 255.0), location: 0.22),
-                .init(color: Color.white, location: 0.34),
-                .init(color: Color(red: 0xE2 / 255.0, green: 0xEA / 255.0, blue: 0xF5 / 255.0), location: 0.54),
-                .init(color: Color(red: 0xF2 / 255.0, green: 0xF6 / 255.0, blue: 0xFC / 255.0), location: 0.74),
-                .init(color: Color(red: 0xD6 / 255.0, green: 0xDF / 255.0, blue: 0xED / 255.0), location: 1.00)
+                .init(color: Color(red: 0xE4 / 255.0, green: 0xEC / 255.0, blue: 0xF7 / 255.0), location: 0.00),
+                .init(color: Color(red: 0xF6 / 255.0, green: 0xF9 / 255.0, blue: 0xFE / 255.0), location: 0.22),
+                .init(color: Color(red: 0xFF / 255.0, green: 0xFF / 255.0, blue: 0xFF / 255.0), location: 0.36),
+                .init(color: Color(red: 0xE7 / 255.0, green: 0xEE / 255.0, blue: 0xF8 / 255.0), location: 0.58),
+                .init(color: Color(red: 0xF0 / 255.0, green: 0xF5 / 255.0, blue: 0xFC / 255.0), location: 0.78),
+                .init(color: Color(red: 0xD8 / 255.0, green: 0xE2 / 255.0, blue: 0xEF / 255.0), location: 1.00)
             ],
             startPoint: .topLeading,
             endPoint: .bottomTrailing
         )
     }
 
-    /// 悬停态：高亮镜面铂金金属光泽渐变（更强的纯白高光反射带与极小首尾色差）
+    /// 悬停态：高亮镜面铂金金属光泽渐变（更通透的纯白折射高光）
     public static var prominentHoverGradient: LinearGradient {
         LinearGradient(
             stops: [
-                .init(color: Color(red: 0xE6 / 255.0, green: 0xEE / 255.0, blue: 0xF8 / 255.0), location: 0.00),
-                .init(color: Color.white, location: 0.25),
-                .init(color: Color.white, location: 0.38),
-                .init(color: Color(red: 0xEC / 255.0, green: 0xF2 / 255.0, blue: 0xFB / 255.0), location: 0.56),
-                .init(color: Color.white, location: 0.76),
-                .init(color: Color(red: 0xE0 / 255.0, green: 0xE9 / 255.0, blue: 0xF6 / 255.0), location: 1.00)
+                .init(color: Color(red: 0xEE / 255.0, green: 0xF4 / 255.0, blue: 0xFC / 255.0), location: 0.00),
+                .init(color: Color.white, location: 0.24),
+                .init(color: Color.white, location: 0.40),
+                .init(color: Color(red: 0xF1 / 255.0, green: 0xF6 / 255.0, blue: 0xFD / 255.0), location: 0.60),
+                .init(color: Color.white, location: 0.80),
+                .init(color: Color(red: 0xE3 / 255.0, green: 0xEC / 255.0, blue: 0xF8 / 255.0), location: 1.00)
             ],
             startPoint: .topLeading,
             endPoint: .bottomTrailing
         )
     }
 
-    /// 各向异性拉丝金属锥形反光层（还原预览图中的放射状金属拉丝光泽）
+    /// 各向异性拉丝金属锥形反光层
     public static func anisotropicSheen(isHovered: Bool = false) -> AngularGradient {
-        let peak = Color.white.opacity(isHovered ? 0.65 : 0.45)
-        let valley = Color(red: 0xB8 / 255.0, green: 0xC6 / 255.0, blue: 0xDC / 255.0).opacity(isHovered ? 0.22 : 0.28)
-        let mid = Color(red: 0xE4 / 255.0, green: 0xEC / 255.0, blue: 0xF7 / 255.0).opacity(isHovered ? 0.15 : 0.12)
+        let peak = Color.white.opacity(isHovered ? 0.58 : 0.40)
+        let valley = Color(red: 0xB8 / 255.0, green: 0xC6 / 255.0, blue: 0xDC / 255.0).opacity(isHovered ? 0.16 : 0.22)
+        let mid = Color(red: 0xE4 / 255.0, green: 0xEC / 255.0, blue: 0xF7 / 255.0).opacity(isHovered ? 0.14 : 0.10)
         return AngularGradient(
             stops: [
                 .init(color: mid, location: 0.00),
@@ -73,14 +77,14 @@ public enum MetallicTheme {
         )
     }
 
-    /// 外圈 CNC 车削金属高光边框渐变（对齐预览图中的双层金属外环）
+    /// 外圈 CNC 车削金属高光边框渐变
     public static var metallicRimBorder: LinearGradient {
         LinearGradient(
             stops: [
                 .init(color: Color.white, location: 0.00),
-                .init(color: Color(red: 0xB8 / 255.0, green: 0xC6 / 255.0, blue: 0xDA / 255.0), location: 0.22),
-                .init(color: Color.white.opacity(0.95), location: 0.48),
-                .init(color: Color(red: 0x9A / 255.0, green: 0xAA / 255.0, blue: 0xC0 / 255.0), location: 0.74),
+                .init(color: Color(red: 0xB6 / 255.0, green: 0xC5 / 255.0, blue: 0xDA / 255.0), location: 0.24),
+                .init(color: Color.white.opacity(0.95), location: 0.50),
+                .init(color: Color(red: 0x9B / 255.0, green: 0xAC / 255.0, blue: 0xC3 / 255.0), location: 0.76),
                 .init(color: Color(red: 0xF0 / 255.0, green: 0xF5 / 255.0, blue: 0xFC / 255.0), location: 1.00)
             ],
             startPoint: .topLeading,
@@ -88,13 +92,13 @@ public enum MetallicTheme {
         )
     }
 
-    /// 内圈 CNC 凹槽倒角描边（形成预览图中外圈金属环与内层面板的立体分层）
+    /// 内圈 CNC 凹槽倒角描边
     public static var metallicInnerBevel: LinearGradient {
         LinearGradient(
             stops: [
-                .init(color: Color(red: 0x8C / 255.0, green: 0x9C / 255.0, blue: 0xB4 / 255.0).opacity(0.55), location: 0.00),
+                .init(color: Color(red: 0x8C / 255.0, green: 0x9C / 255.0, blue: 0xB4 / 255.0).opacity(0.50), location: 0.00),
                 .init(color: Color.white.opacity(0.90), location: 0.35),
-                .init(color: Color(red: 0x96 / 255.0, green: 0xA6 / 255.0, blue: 0xBE / 255.0).opacity(0.50), location: 0.70),
+                .init(color: Color(red: 0x96 / 255.0, green: 0xA6 / 255.0, blue: 0xBE / 255.0).opacity(0.45), location: 0.70),
                 .init(color: Color.white.opacity(0.85), location: 1.00)
             ],
             startPoint: .topLeading,
@@ -102,13 +106,23 @@ public enum MetallicTheme {
         )
     }
 
-    /// 浅灰金属卡片徽章描边
+    /// 浅灰金属卡片徽章描边（自适应深浅外观）
     public static var badgeStroke: LinearGradient {
-        LinearGradient(
+        let top = Color(nsColor: NSColor(name: nil) { appearance in
+            appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+                ? NSColor.white.withAlphaComponent(0.58)
+                : NSColor(srgbRed: 0.30, green: 0.42, blue: 0.58, alpha: 0.32)
+        })
+        let bottom = Color(nsColor: NSColor(name: nil) { appearance in
+            appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+                ? NSColor.white.withAlphaComponent(0.18)
+                : NSColor(srgbRed: 0.30, green: 0.42, blue: 0.58, alpha: 0.14)
+        })
+        return LinearGradient(
             stops: [
-                .init(color: Color.white.opacity(0.90), location: 0.0),
-                .init(color: accent.opacity(0.65), location: 0.5),
-                .init(color: Color.white.opacity(0.35), location: 1.0)
+                .init(color: top, location: 0.0),
+                .init(color: accent.opacity(0.35), location: 0.5),
+                .init(color: bottom, location: 1.0)
             ],
             startPoint: .topLeading,
             endPoint: .bottomTrailing
@@ -178,197 +192,257 @@ struct VisualEffectBackground: NSViewRepresentable {
     }
 }
 
-// MARK: - 深邃液态金属流光底衬 (Ambient Liquid Metal Backdrop - 严格还原预览图背景)
+// MARK: - 深邃液态金属流光底衬 (Ambient Liquid Metal Backdrop - 窗口内局部使用)
 
-/// 还原预览图中的深邃黑曜石蓝黑基底与立体液态金属流光曲面，为高透明度玻璃卡片提供通透的底层光影折射。
+/// 为高透液态玻璃面板提供细腻柔和的光影底衬（保持宿主窗口不透明以消除闪屏，同时让磨砂玻璃产生真实的折射通透感）。
 struct AmbientLiquidBackdrop: View {
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         ZStack {
             if colorScheme == .dark {
-                // 1. 深邃黑曜石冷调基底 (#05080F -> #080D17)，隔离桌面暖色壁纸串色
                 LinearGradient(
                     colors: [
-                        Color(red: 0x05 / 255.0, green: 0x08 / 255.0, blue: 0x0E / 255.0),
-                        Color(red: 0x08 / 255.0, green: 0x0D / 255.0, blue: 0x16 / 255.0),
-                        Color(red: 0x04 / 255.0, green: 0x06 / 255.0, blue: 0x0B / 255.0)
+                        Color(red: 0x06 / 255.0, green: 0x09 / 255.0, blue: 0x10 / 255.0),
+                        Color(red: 0x08 / 255.0, green: 0x0D / 255.0, blue: 0x17 / 255.0),
+                        Color(red: 0x05 / 255.0, green: 0x07 / 255.0, blue: 0x0D / 255.0)
                     ],
                     startPoint: .topLeading,
                     endPoint: .bottomTrailing
                 )
 
-                // 2. 立体液态金属流光波纹（还原预览图中玻璃面板背后的银蓝液态金属折光绸带）
                 GeometryReader { proxy in
                     let w = proxy.size.width
                     let h = proxy.size.height
+                    let minDim = min(w, h)
 
                     ZStack {
-                        // 左上至中下：主液态银蓝曲面高光绸带
-                        Ellipse()
-                            .fill(
-                                LinearGradient(
-                                    stops: [
-                                        .init(color: Color(red: 0x7A / 255.0, green: 0x96 / 255.0, blue: 0xB8 / 255.0).opacity(0.28), location: 0.0),
-                                        .init(color: Color(red: 0x38 / 255.0, green: 0x4E / 255.0, blue: 0x6B / 255.0).opacity(0.18), location: 0.45),
-                                        .init(color: Color.clear, location: 1.0)
-                                    ],
-                                    startPoint: .topLeading,
-                                    endPoint: .bottomTrailing
-                                )
-                            )
-                            .frame(width: w * 0.75, height: h * 0.55)
-                            .rotationEffect(.degrees(-28))
-                            .position(x: w * 0.26, y: h * 0.24)
-                            .blur(radius: 38)
-
-                        // 左上流光锐利高光脊线
-                        Capsule()
-                            .fill(
-                                LinearGradient(
-                                    colors: [
-                                        Color(red: 0xB8 / 255.0, green: 0xCE / 255.0, blue: 0xEB / 255.0).opacity(0.22),
-                                        Color(red: 0x4A / 255.0, green: 0x62 / 255.0, blue: 0x82 / 255.0).opacity(0.08),
-                                        Color.clear
-                                    ],
-                                    startPoint: .top,
-                                    endPoint: .bottom
-                                )
-                            )
-                            .frame(width: w * 0.55, height: h * 0.16)
-                            .rotationEffect(.degrees(-32))
-                            .position(x: w * 0.22, y: h * 0.18)
-                            .blur(radius: 22)
-
-                        // 右上至中部：次级液态金属折光弧面
-                        Ellipse()
-                            .fill(
-                                LinearGradient(
-                                    stops: [
-                                        .init(color: Color(red: 0x88 / 255.0, green: 0xA4 / 255.0, blue: 0xC6 / 255.0).opacity(0.24), location: 0.0),
-                                        .init(color: Color(red: 0x28 / 255.0, green: 0x3A / 255.0, blue: 0x52 / 255.0).opacity(0.14), location: 0.55),
-                                        .init(color: Color.clear, location: 1.0)
-                                    ],
-                                    startPoint: .topTrailing,
-                                    endPoint: .bottomLeading
-                                )
-                            )
-                            .frame(width: w * 0.68, height: h * 0.50)
-                            .rotationEffect(.degrees(-22))
-                            .position(x: w * 0.78, y: h * 0.36)
-                            .blur(radius: 42)
-
-                        // 右下与底部：深海银钛环境漫反射弧光
                         Ellipse()
                             .fill(
                                 RadialGradient(
                                     colors: [
-                                        Color(red: 0x4E / 255.0, green: 0x68 / 255.0, blue: 0x8A / 255.0).opacity(0.22),
-                                        Color(red: 0x1A / 255.0, green: 0x26 / 255.0, blue: 0x38 / 255.0).opacity(0.10),
+                                        Color(red: 0x6A / 255.0, green: 0x8A / 255.0, blue: 0xB4 / 255.0).opacity(0.18),
+                                        Color(red: 0x2C / 255.0, green: 0x42 / 255.0, blue: 0x60 / 255.0).opacity(0.08),
                                         Color.clear
                                     ],
                                     center: .center,
                                     startRadius: 0,
-                                    endRadius: w * 0.42
+                                    endRadius: minDim * 0.52
                                 )
                             )
-                            .frame(width: w * 0.80, height: h * 0.60)
-                            .position(x: w * 0.62, y: h * 0.86)
-                            .blur(radius: 48)
+                            .frame(width: minDim * 1.15, height: minDim * 1.15)
+                            .scaleEffect(x: 1.35, y: 0.78)
+                            .rotationEffect(.degrees(-22))
+                            .position(x: w * 0.24, y: h * 0.18)
+
+                        Ellipse()
+                            .fill(
+                                RadialGradient(
+                                    colors: [
+                                        Color(red: 0x58 / 255.0, green: 0x76 / 255.0, blue: 0x9E / 255.0).opacity(0.15),
+                                        Color(red: 0x1C / 255.0, green: 0x2A / 255.0, blue: 0x3E / 255.0).opacity(0.05),
+                                        Color.clear
+                                    ],
+                                    center: .center,
+                                    startRadius: 0,
+                                    endRadius: minDim * 0.55
+                                )
+                            )
+                            .frame(width: minDim * 1.2, height: minDim * 1.2)
+                            .scaleEffect(x: 1.2, y: 0.85)
+                            .position(x: w * 0.76, y: h * 0.44)
+
+                        Ellipse()
+                            .fill(
+                                RadialGradient(
+                                    colors: [
+                                        Color(red: 0x3E / 255.0, green: 0x56 / 255.0, blue: 0x78 / 255.0).opacity(0.13),
+                                        Color.clear
+                                    ],
+                                    center: .center,
+                                    startRadius: 0,
+                                    endRadius: minDim * 0.48
+                                )
+                            )
+                            .frame(width: minDim * 1.05, height: minDim * 1.05)
+                            .scaleEffect(x: 1.4, y: 0.72)
+                            .position(x: w * 0.48, y: h * 0.88)
                     }
                 }
             } else {
                 LinearGradient(
                     colors: [
-                        Color(red: 0xEB / 255.0, green: 0xF0 / 255.0, blue: 0xF7 / 255.0),
-                        Color(red: 0xE2 / 255.0, green: 0xE8 / 255.0, blue: 0xF2 / 255.0)
+                        Color(red: 0xF3 / 255.0, green: 0xF6 / 255.0, blue: 0xFB / 255.0),
+                        Color(red: 0xEC / 255.0, green: 0xF1 / 255.0, blue: 0xF8 / 255.0),
+                        Color(red: 0xF6 / 255.0, green: 0xF8 / 255.0, blue: 0xFC / 255.0)
                     ],
                     startPoint: .topLeading,
                     endPoint: .bottomTrailing
                 )
+
+                GeometryReader { proxy in
+                    let w = proxy.size.width
+                    let h = proxy.size.height
+                    let minDim = min(w, h)
+
+                    ZStack {
+                        Ellipse()
+                            .fill(
+                                RadialGradient(
+                                    colors: [
+                                        Color(red: 0xB8 / 255.0, green: 0xCC / 255.0, blue: 0xEA / 255.0).opacity(0.32),
+                                        Color.clear
+                                    ],
+                                    center: .center,
+                                    startRadius: 0,
+                                    endRadius: minDim * 0.50
+                                )
+                            )
+                            .frame(width: minDim * 1.08, height: minDim * 1.08)
+                            .scaleEffect(x: 1.3, y: 0.8)
+                            .position(x: w * 0.25, y: h * 0.16)
+
+                        Ellipse()
+                            .fill(
+                                RadialGradient(
+                                    colors: [
+                                        Color(red: 0xC6 / 255.0, green: 0xD6 / 255.0, blue: 0xEE / 255.0).opacity(0.26),
+                                        Color.clear
+                                    ],
+                                    center: .center,
+                                    startRadius: 0,
+                                    endRadius: minDim * 0.48
+                                )
+                            )
+                            .frame(width: minDim * 1.05, height: minDim * 1.05)
+                            .scaleEffect(x: 1.25, y: 0.85)
+                            .position(x: w * 0.78, y: h * 0.55)
+                    }
+                }
             }
         }
-        .ignoresSafeArea()
+        .allowsHitTesting(false)
     }
 }
 
-// MARK: - 半透明卡片背景 (LiquidGlassBackground - 与控制栏底色与微半透明完全一致)
+// MARK: - Local surfaces (the Manager window remains opaque)
 
-/// 对齐当前控制栏的半透明外壳规范：
-/// 采用与控制栏完全相同的背景底色 (#0C1018 / #E8EEF6) 与半透明度 (Dark: 0.28, Light: 0.25)，
-/// 边框颜色也严格贴近控制栏背景色，去除突兀的亮白反光与高反差描边，与整体深色钛金外观完全融合。
+/// Quiet, unframed selection shared by the activity rail and sidebar rows.
+struct SidebarSelectionFill: View {
+    let selected: Bool
+    let hovered: Bool
+    var radius: CGFloat = 8
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    var body: some View {
+        let ink = scheme == .dark ? MetallicTheme.brushedSilver : MetallicTheme.darkText
+        RoundedRectangle(cornerRadius: radius, style: .continuous)
+            .fill(ink.opacity(selected ? (contrast == .increased ? 0.23 : 0.13) : (hovered ? 0.065 : 0)))
+            .allowsHitTesting(false)
+    }
+}
+
 struct LiquidGlassBackground: View {
     var radius: CGFloat = 16
     var tintColor: Color? = nil
     var interactive: Bool = false
     var showsSheen: Bool = true
-    var bevelWidth: CGFloat = 1.0
-    var hasShadow: Bool = true
-
-    @Environment(\.colorScheme) private var colorScheme
-
-    /// 与控制栏完全一致的底色 (#0C1018 / #E8EEF6)
-    private var chromeBackgroundColor: Color {
-        MetallicTheme.chromeBackground(for: colorScheme)
-    }
-
-    /// 与控制栏完全一致的半透明度 (Dark: 0.28, Light: 0.25)
-    private var chromeOpacity: Double {
-        MetallicTheme.chromeOpacity(for: colorScheme)
-    }
-
-    /// 贴近当前控制栏背景色的卡片边框颜色渐变
-    private var cardBorderColor: LinearGradient {
-        MetallicTheme.chromeBorder(for: colorScheme)
-    }
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.displayScale) private var scale
+    @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
+        let dark = scheme == .dark
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        let innerShape = RoundedRectangle(cornerRadius: max(1, radius - 0.75), style: .continuous)
+        let topSurface = dark ? Color(red: 0.125, green: 0.155, blue: 0.205) : Color(red: 0.99, green: 0.995, blue: 1.0)
+        let bottomSurface = dark ? Color(red: 0.085, green: 0.105, blue: 0.145) : Color(red: 0.95, green: 0.965, blue: 0.99)
+        let surfaceOpacity: Double = reduceTransparency ? 1.0 : (dark ? 0.56 : 0.62)
+        let borderWidth = (contrast == .increased ? 1.6 : 1.0) / max(scale, 1)
 
         ZStack {
-            // Layer 1: 原生半透明光学微磨砂层
-            shape
-                .fill(.regularMaterial)
-                .opacity(colorScheme == .dark ? 0.35 : 0.45)
-
-            // Layer 2: 与控制栏完全相同的背景底色与半透明度
-            shape
-                .fill(chromeBackgroundColor.opacity(chromeOpacity))
-
-            // Layer 2.1: 自定义局部色调（若传入）
-            if let tintColor {
-                shape
-                    .fill(tintColor.opacity(colorScheme == .dark ? 0.08 : 0.05))
+            if !reduceTransparency {
+                shape.fill(.thinMaterial)
             }
 
-            // Layer 3: 微妙的顶部微光光泽（柔和自然，不破坏与控制栏的一致感）
+            shape.fill(
+                LinearGradient(
+                    colors: [topSurface.opacity(surfaceOpacity), bottomSurface.opacity(surfaceOpacity)],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+            )
+
+            if let tintColor {
+                shape.fill(tintColor.opacity(dark ? 0.075 : 0.045))
+            }
+
             if showsSheen {
-                shape
-                    .fill(
+                shape.fill(
+                    LinearGradient(
+                        stops: [
+                            .init(color: Color.white.opacity(dark ? (interactive ? 0.085 : 0.06) : (interactive ? 0.44 : 0.34)), location: 0.00),
+                            .init(color: Color.white.opacity(dark ? 0.02 : 0.10), location: 0.24),
+                            .init(color: Color.clear, location: 0.48),
+                            .init(color: Color.white.opacity(dark ? 0.02 : 0.16), location: 1.00)
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                )
+            }
+
+            // 内侧微弱液态弯月面高光唇边（呈现光学玻璃倒角厚度）
+            if showsSheen && contrast != .increased {
+                innerShape
+                    .strokeBorder(
                         LinearGradient(
                             stops: [
-                                .init(color: Color.white.opacity(colorScheme == .dark ? 0.025 : 0.06), location: 0.00),
-                                .init(color: Color.clear, location: 0.40)
+                                .init(color: Color.white.opacity(dark ? 0.13 : 0.72), location: 0.00),
+                                .init(color: Color.clear, location: 0.42),
+                                .init(color: Color.white.opacity(dark ? 0.04 : 0.28), location: 1.00)
                             ],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
+                            startPoint: .top,
+                            endPoint: .bottom
+                        ),
+                        lineWidth: 0.65 / max(scale, 1)
                     )
+                    .padding(0.75)
             }
 
-            // Layer 4: 贴近当前控制栏背景色的精致细边框
-            shape
-                .strokeBorder(cardBorderColor, lineWidth: bevelWidth)
+            // 外圈 Fresnel 折射玻璃边框
+            shape.strokeBorder(
+                LinearGradient(
+                    stops: [
+                        .init(
+                            color: showsSheen
+                                ? Color.white.opacity(dark ? (interactive ? 0.38 : 0.28) : 0.92)
+                                : Color.white.opacity(dark ? 0.14 : 0.55),
+                            location: 0.00
+                        ),
+                        .init(
+                            color: dark
+                                ? Color(red: 0.48, green: 0.58, blue: 0.74).opacity(0.18)
+                                : Color(red: 0.66, green: 0.73, blue: 0.84).opacity(0.45),
+                            location: 0.48
+                        ),
+                        .init(
+                            color: dark
+                                ? Color.white.opacity(showsSheen ? 0.16 : 0.08)
+                                : Color.white.opacity(0.70),
+                            location: 1.00
+                        )
+                    ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                ),
+                lineWidth: borderWidth
+            )
         }
         .contentShape(shape)
-        .shadow(
-            color: hasShadow
-                ? (colorScheme == .dark ? Color.black.opacity(0.18) : Color.black.opacity(0.04))
-                : Color.clear,
-            radius: hasShadow ? 8 : 0,
-            x: 0,
-            y: hasShadow ? 3 : 0
-        )
+        .shadow(color: .black.opacity(dark ? 0.26 : 0.07), radius: interactive ? 10 : 7, x: 0, y: interactive ? 4 : 3)
     }
 }
 
@@ -415,6 +489,7 @@ struct LiquidGlassCard<Content: View, Trailing: View>: View {
     }
 
     var body: some View {
+        let dark = colorScheme == .dark
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 9) {
                 Image(systemName: systemImage)
@@ -423,15 +498,18 @@ struct LiquidGlassCard<Content: View, Trailing: View>: View {
                     .frame(width: 28, height: 28)
                     .background(
                         Circle()
-                            .fill(Color.white.opacity(colorScheme == .dark ? 0.07 : 0.45))
+                            .fill(dark ? Color.white.opacity(0.08) : Color.white.opacity(0.75))
                             .overlay(
-                                Circle().stroke(
+                                Circle().strokeBorder(
                                     LinearGradient(
-                                        colors: [Color.white.opacity(0.45), Color.white.opacity(0.10)],
+                                        colors: [
+                                            Color.white.opacity(dark ? 0.42 : 0.95),
+                                            dark ? Color.white.opacity(0.10) : Color(red: 0.68, green: 0.75, blue: 0.85).opacity(0.45)
+                                        ],
                                         startPoint: .topLeading,
                                         endPoint: .bottomTrailing
                                     ),
-                                    lineWidth: 0.7
+                                    lineWidth: 0.8
                                 )
                             )
                     )
@@ -442,13 +520,16 @@ struct LiquidGlassCard<Content: View, Trailing: View>: View {
                 if let badge {
                     Text(badge)
                         .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(MetallicTheme.accent)
+                        .foregroundStyle(MetallicTheme.iconColor(for: colorScheme))
                         .padding(.horizontal, 7)
                         .padding(.vertical, 2)
                         .background(
                             Capsule()
-                                .fill(Color.white.opacity(0.06))
-                                .overlay(Capsule().stroke(MetallicTheme.badgeStroke, lineWidth: 0.6))
+                                .fill(Color.primary.opacity(dark ? 0.08 : 0.06))
+                                .overlay(
+                                    Capsule()
+                                        .strokeBorder(MetallicTheme.badgeStroke, lineWidth: 0.6)
+                                )
                         )
                 }
 
@@ -461,12 +542,12 @@ struct LiquidGlassCard<Content: View, Trailing: View>: View {
         }
         .padding(18)
         .background(
-            LiquidGlassBackground(radius: radius, bevelWidth: 1.0)
+            LiquidGlassBackground(radius: radius)
         )
     }
 }
 
-// MARK: - 金属与高透玻璃质感按钮 (LiquidGlassButton - 严格还原预览图按钮样式)
+// MARK: - 液态玻璃按钮系统 (LiquidGlassButton & LiquidGlassIconButton)
 
 struct LiquidGlassButton: View {
     enum Variant {
@@ -484,7 +565,6 @@ struct LiquidGlassButton: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @State private var isHovered = false
-    @State private var isPressed = false
 
     var body: some View {
         Button(action: action) {
@@ -502,13 +582,9 @@ struct LiquidGlassButton: View {
             .padding(.horizontal, horizontalPadding)
             .padding(.vertical, verticalPadding)
             .frame(minWidth: minWidth)
-            .background(
-                buttonBackground
-            )
-            .scaleEffect(isPressed ? 0.98 : 1.0)
-            .animation(.easeOut(duration: 0.16), value: isHovered)
+            .contentShape(Capsule())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(LiquidGlassShapeButtonStyle(variant: variant, hovered: isHovered, shape: Capsule()))
         .onHover { isHovered = $0 }
     }
 
@@ -541,7 +617,7 @@ struct LiquidGlassButton: View {
 
     private var verticalPadding: CGFloat {
         switch size {
-        case .mini, .small: return 5
+        case .mini, .small: return 5.5
         case .regular: return 8
         case .large, .extraLarge: return 11
         @unknown default: return 8
@@ -550,106 +626,353 @@ struct LiquidGlassButton: View {
 
     private var foregroundColor: Color {
         switch variant {
+        case .prominent:
+            return MetallicTheme.darkText
+        case .destructive:
+            return colorScheme == .dark ? Color(red: 1.0, green: 0.56, blue: 0.56) : Color(red: 0.72, green: 0.13, blue: 0.16)
+        case .regular:
+            return .primary
+        }
+    }
+}
+
+/// 圆形或圆角矩形的液态玻璃图标按钮，与 LiquidGlassButton 共享完全一致的光学材质、背景与 Fresnel 边框。
+struct LiquidGlassIconButton<S: InsettableShape>: View {
+    let systemImage: String
+    var variant: LiquidGlassButton.Variant = .regular
+    var iconSize: CGFloat = 12
+    var dimension: CGFloat = 26
+    var shape: S
+    var foregroundColor: Color? = nil
+    var action: () -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.system(size: iconSize, weight: .semibold))
+                .foregroundStyle(resolvedForegroundColor)
+                .frame(width: dimension, height: dimension)
+                .contentShape(shape)
+        }
+        .buttonStyle(LiquidGlassShapeButtonStyle(variant: variant, hovered: isHovered, shape: shape))
+        .onHover { isHovered = $0 }
+    }
+
+    private var resolvedForegroundColor: Color {
+        if let foregroundColor { return foregroundColor }
+        switch variant {
         case .prominent: return MetallicTheme.darkText
-        case .destructive: return Color(red: 0xFF / 255.0, green: 0x5A / 255.0, blue: 0x5A / 255.0)
-        case .regular: return .primary
+        case .destructive: return colorScheme == .dark ? Color(red: 1.0, green: 0.56, blue: 0.56) : Color(red: 0.72, green: 0.13, blue: 0.16)
+        case .regular: return .secondary
+        }
+    }
+}
+
+extension LiquidGlassIconButton where S == Circle {
+    init(
+        systemImage: String,
+        variant: LiquidGlassButton.Variant = .regular,
+        iconSize: CGFloat = 12,
+        dimension: CGFloat = 26,
+        foregroundColor: Color? = nil,
+        action: @escaping () -> Void
+    ) {
+        self.systemImage = systemImage
+        self.variant = variant
+        self.iconSize = iconSize
+        self.dimension = dimension
+        self.shape = Circle()
+        self.foregroundColor = foregroundColor
+        self.action = action
+    }
+}
+
+/// 统一的液态玻璃按钮样式：支持 Capsule、Circle、RoundedRectangle 等任意可内缩形状。
+struct LiquidGlassShapeButtonStyle<S: InsettableShape>: ButtonStyle {
+    let variant: LiquidGlassButton.Variant
+    let hovered: Bool
+    let shape: S
+
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.displayScale) private var scale
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    func makeBody(configuration: Configuration) -> some View {
+        let dark = scheme == .dark
+        let pressed = configuration.isPressed
+        let over = hovered && enabled
+        let activeHighlight = over && !pressed
+
+        return configuration.label
+            .background {
+                ZStack {
+                    buttonFill(dark: dark, over: activeHighlight, pressed: pressed)
+                    buttonBorder(dark: dark, over: activeHighlight, pressed: pressed)
+                }
+                .shadow(
+                    color: ambientGlowColor(dark: dark, over: activeHighlight),
+                    radius: activeHighlight ? 9 : (variant == .prominent ? 3 : 0),
+                    x: 0,
+                    y: 0
+                )
+                .shadow(
+                    color: .black.opacity(pressed ? 0.06 : (dark ? (variant == .prominent ? 0.34 : 0.24) : (variant == .prominent ? 0.15 : 0.09))),
+                    radius: pressed ? 1 : (activeHighlight ? 6 : 3.5),
+                    x: 0,
+                    y: pressed ? 0.5 : (activeHighlight ? 2.5 : 1.5)
+                )
+            }
+            .scaleEffect(pressed ? 0.975 : 1.0)
+            .opacity(enabled ? 1.0 : 0.54)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: activeHighlight)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.08), value: pressed)
+    }
+
+    @ViewBuilder
+    private func buttonFill(dark: Bool, over: Bool, pressed: Bool) -> some View {
+        switch variant {
+        case .prominent:
+            // 1. 亮银铂金主底座（浅色下保持更凝练的铂金质感，与透明玻璃次按钮明确分层）
+            shape.fill(over ? MetallicTheme.prominentHoverGradient : MetallicTheme.prominentGradient)
+            if !dark {
+                shape.fill(
+                    LinearGradient(
+                        colors: [
+                            Color(red: 0.85, green: 0.89, blue: 0.95).opacity(over ? 0.14 : 0.24),
+                            Color(red: 0.74, green: 0.80, blue: 0.89).opacity(over ? 0.26 : 0.38)
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+            }
+            // 2. 各向异性柔光漫反射
+            shape.fill(MetallicTheme.anisotropicSheen(isHovered: over).opacity(0.55))
+            // 3. 顶部光学液态弯月面高光（塑造饱满的弧面玻璃厚度）
+            shape.fill(
+                LinearGradient(
+                    stops: [
+                        .init(color: Color.white.opacity(over ? 0.65 : 0.46), location: 0.00),
+                        .init(color: Color.white.opacity(over ? 0.22 : 0.12), location: 0.38),
+                        .init(color: Color.clear, location: 0.54),
+                        .init(color: Color(red: 0.78, green: 0.85, blue: 0.95).opacity(0.18), location: 1.00)
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+            )
+            if pressed {
+                shape.fill(Color(red: 0.08, green: 0.12, blue: 0.20).opacity(0.11))
+            }
+
+        case .regular:
+            // 1. 原生光学磨砂底座
+            if !reduceTransparency {
+                shape.fill(.ultraThinMaterial)
+            }
+            // 2. 冷银蓝通透玻璃体着色（深色下呈现深邃蓝灰水晶，浅色下呈现清透冷银晶玻璃）
+            shape.fill(
+                LinearGradient(
+                    colors: dark
+                        ? [
+                            Color(red: 0.25, green: 0.32, blue: 0.43).opacity(reduceTransparency ? 0.95 : (over ? 0.56 : 0.38)),
+                            Color(red: 0.12, green: 0.16, blue: 0.24).opacity(reduceTransparency ? 0.95 : (over ? 0.62 : 0.46))
+                        ]
+                        : [
+                            Color.white.opacity(reduceTransparency ? 0.96 : (over ? 0.72 : 0.52)),
+                            Color(red: 0.86, green: 0.90, blue: 0.96).opacity(reduceTransparency ? 0.96 : (over ? 0.58 : 0.42))
+                        ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+            )
+            // 3. 顶部光学液态高光穹顶与底部内反射
+            shape.fill(
+                LinearGradient(
+                    stops: [
+                        .init(color: Color.white.opacity(dark ? (over ? 0.22 : 0.13) : (over ? 0.65 : 0.48)), location: 0.00),
+                        .init(color: Color.clear, location: 0.52),
+                        .init(color: Color.white.opacity(dark ? 0.04 : 0.20), location: 1.00)
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+            )
+            if pressed {
+                shape.fill(Color.black.opacity(dark ? 0.18 : 0.07))
+            }
+
+        case .destructive:
+            // 1. 原生光学磨砂底座
+            if !reduceTransparency {
+                shape.fill(.ultraThinMaterial)
+            }
+            // 2. 红宝石通透玻璃体着色
+            shape.fill(
+                LinearGradient(
+                    colors: dark
+                        ? [
+                            Color(red: 0.92, green: 0.26, blue: 0.30).opacity(reduceTransparency ? 0.90 : (over ? 0.30 : 0.19)),
+                            Color(red: 0.62, green: 0.11, blue: 0.15).opacity(reduceTransparency ? 0.90 : (over ? 0.36 : 0.24))
+                        ]
+                        : [
+                            Color(red: 1.00, green: 0.94, blue: 0.94).opacity(reduceTransparency ? 0.98 : (over ? 0.84 : 0.70)),
+                            Color(red: 0.98, green: 0.85, blue: 0.86).opacity(reduceTransparency ? 0.98 : (over ? 0.76 : 0.58))
+                        ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+            )
+            // 3. 顶部玫瑰光晕高光
+            shape.fill(
+                LinearGradient(
+                    stops: [
+                        .init(color: Color.white.opacity(dark ? (over ? 0.16 : 0.09) : 0.58), location: 0.00),
+                        .init(color: Color.clear, location: 0.50),
+                        .init(color: Color(red: 1.0, green: 0.45, blue: 0.48).opacity(dark ? 0.06 : 0.10), location: 1.00)
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+            )
+            if pressed {
+                shape.fill(Color.black.opacity(dark ? 0.18 : 0.07))
+            }
         }
     }
 
     @ViewBuilder
-    private var buttonBackground: some View {
-        let shape = Capsule()
-        ZStack {
-            switch variant {
-            case .prominent:
-                // 1. 外圈 CNC 金属底座环 (Outer Machined Metal Ring)
-                shape
-                    .fill(
-                        LinearGradient(
-                            stops: [
-                                .init(color: Color.white, location: 0.0),
-                                .init(color: Color(red: 0xB4 / 255.0, green: 0xC2 / 255.0, blue: 0xD6 / 255.0), location: 0.28),
-                                .init(color: Color(red: 0xF0 / 255.0, green: 0xF5 / 255.0, blue: 0xFC / 255.0), location: 0.55),
-                                .init(color: Color(red: 0x92 / 255.0, green: 0xA2 / 255.0, blue: 0xB8 / 255.0), location: 0.80),
-                                .init(color: Color(red: 0xE6 / 255.0, green: 0xEE / 255.0, blue: 0xFA / 255.0), location: 1.0)
-                            ],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
-                    )
+    private func buttonBorder(dark: Bool, over: Bool, pressed: Bool) -> some View {
+        let rimWidth = contrast == .increased ? 1.5 : 1.0
+        let innerWidth = 0.7 / max(scale, 1)
 
-                // 2. 内层亮银铂金主面板 (Inner Brushed Platinum Face，内缩 2pt 形成预览图的双层金属边框)
-                let innerShape = shape.inset(by: 2.0)
-                innerShape
-                    .fill(isHovered ? MetallicTheme.prominentHoverGradient : MetallicTheme.prominentGradient)
+        switch variant {
+        case .prominent:
+            let midSilver = dark
+                ? Color(red: 0.70, green: 0.77, blue: 0.87)
+                : Color(red: 0.54, green: 0.62, blue: 0.75)
+            let brightGlint = Color.white.opacity(over ? 1.0 : 0.94)
+            // 内圈光学斜角高光唇
+            shape
+                .inset(by: 0.95)
+                .strokeBorder(
+                    LinearGradient(
+                        stops: [
+                            .init(color: Color.white.opacity(0.94), location: 0.00),
+                            .init(color: Color.clear, location: 0.46),
+                            .init(color: Color.white.opacity(0.40), location: 1.00)
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    ),
+                    lineWidth: innerWidth
+                )
+            // 外圈 CNC 车削银色 Fresnel 折射环
+            shape.strokeBorder(
+                LinearGradient(
+                    stops: [
+                        .init(color: brightGlint, location: 0.00),
+                        .init(color: midSilver.opacity(0.88), location: 0.24),
+                        .init(color: brightGlint, location: 0.50),
+                        .init(color: midSilver.opacity(0.82), location: 0.74),
+                        .init(color: Color.white.opacity(over ? 0.98 : 0.84), location: 1.00)
+                    ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                ),
+                lineWidth: rimWidth
+            )
 
-                // 3. 放射状拉丝金属光泽叠加层 (Anisotropic Radial Brushed Sheen)
-                innerShape
-                    .fill(MetallicTheme.anisotropicSheen(isHovered: isHovered))
-
-                // 4. 顶部对角镜面高光带 (Specular Reflection Band)
-                innerShape
-                    .fill(
-                        LinearGradient(
-                            stops: [
-                                .init(color: Color.white.opacity(isHovered ? 0.65 : 0.42), location: 0.00),
-                                .init(color: Color.white.opacity(isHovered ? 0.85 : 0.55), location: 0.24),
-                                .init(color: Color.clear, location: 0.48),
-                                .init(color: Color(red: 0xC8 / 255.0, green: 0xD6 / 255.0, blue: 0xEB / 255.0).opacity(0.25), location: 0.78),
-                                .init(color: Color.white.opacity(isHovered ? 0.50 : 0.30), location: 1.00)
-                            ],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
-                    )
-
-                // 5. 内层凹槽车削线与外层高光圈描边
-                innerShape
-                    .strokeBorder(MetallicTheme.metallicInnerBevel, lineWidth: 0.8)
-
+        case .regular:
+            // 内圈顶部边缘反光唇
+            if contrast != .increased {
                 shape
-                    .strokeBorder(MetallicTheme.metallicRimBorder, lineWidth: 1.1)
-
-            case .destructive:
-                shape
-                    .fill(Color(red: 0xEB / 255.0, green: 0x47 / 255.0, blue: 0x47 / 255.0).opacity(isHovered ? 0.22 : 0.12))
-                shape
-                    .strokeBorder(Color(red: 0xFF / 255.0, green: 0x60 / 255.0, blue: 0x60 / 255.0).opacity(isHovered ? 0.65 : 0.38), lineWidth: 0.9)
-
-            case .regular:
-                shape
-                    .fill(Color(red: 0x10 / 255.0, green: 0x17 / 255.0, blue: 0x24 / 255.0).opacity(colorScheme == .dark ? (isHovered ? 0.48 : 0.32) : 0.15))
-                shape
-                    .fill(isHovered ? Color.white.opacity(colorScheme == .dark ? 0.10 : 0.30) : Color.white.opacity(0.03))
-                shape
+                    .inset(by: 0.85)
                     .strokeBorder(
                         LinearGradient(
                             stops: [
-                                .init(color: Color.white.opacity(colorScheme == .dark ? 0.50 : 0.85), location: 0.0),
-                                .init(color: Color(red: 0x9A / 255.0, green: 0xB2 / 255.0, blue: 0xD2 / 255.0).opacity(0.25), location: 0.5),
-                                .init(color: Color.white.opacity(colorScheme == .dark ? 0.15 : 0.25), location: 1.0)
+                                .init(color: Color.white.opacity(dark ? (over ? 0.30 : 0.18) : 0.88), location: 0.00),
+                                .init(color: Color.clear, location: 0.55)
                             ],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
+                            startPoint: .top,
+                            endPoint: .bottom
                         ),
-                        lineWidth: 0.9
+                        lineWidth: innerWidth
                     )
             }
+            // 外圈对角 Fresnel 玻璃高光边框
+            shape.strokeBorder(
+                LinearGradient(
+                    stops: dark
+                        ? [
+                            .init(color: Color.white.opacity(over ? 0.68 : 0.44), location: 0.00),
+                            .init(color: Color(red: 0.64, green: 0.75, blue: 0.90).opacity(over ? 0.28 : 0.18), location: 0.42),
+                            .init(color: Color.white.opacity(over ? 0.18 : 0.10), location: 0.72),
+                            .init(color: Color.white.opacity(over ? 0.42 : 0.26), location: 1.00)
+                        ]
+                        : [
+                            .init(color: Color.white.opacity(0.96), location: 0.00),
+                            .init(color: Color(red: 0.58, green: 0.66, blue: 0.78).opacity(over ? 0.56 : 0.40), location: 0.46),
+                            .init(color: Color(red: 0.52, green: 0.60, blue: 0.72).opacity(over ? 0.42 : 0.28), location: 0.72),
+                            .init(color: Color.white.opacity(0.86), location: 1.00)
+                        ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                ),
+                lineWidth: rimWidth
+            )
+
+        case .destructive:
+            if contrast != .increased {
+                shape
+                    .inset(by: 0.85)
+                    .strokeBorder(
+                        LinearGradient(
+                            stops: [
+                                .init(color: Color.white.opacity(dark ? 0.20 : 0.72), location: 0.00),
+                                .init(color: Color.clear, location: 0.52)
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        ),
+                        lineWidth: innerWidth
+                    )
+            }
+            shape.strokeBorder(
+                LinearGradient(
+                    stops: dark
+                        ? [
+                            .init(color: Color(red: 1.0, green: 0.84, blue: 0.84).opacity(over ? 0.75 : 0.48), location: 0.00),
+                            .init(color: Color(red: 0.95, green: 0.34, blue: 0.38).opacity(over ? 0.62 : 0.38), location: 0.48),
+                            .init(color: Color(red: 1.0, green: 0.62, blue: 0.64).opacity(over ? 0.58 : 0.32), location: 1.00)
+                        ]
+                        : [
+                            .init(color: Color.white.opacity(0.92), location: 0.00),
+                            .init(color: Color(red: 0.88, green: 0.26, blue: 0.30).opacity(over ? 0.56 : 0.38), location: 0.48),
+                            .init(color: Color(red: 0.95, green: 0.58, blue: 0.60).opacity(over ? 0.68 : 0.48), location: 1.00)
+                        ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                ),
+                lineWidth: rimWidth
+            )
         }
-        // 还原预览图中的金属边缘柔光光晕（常态柔和立体投影，悬停态绽放银白星芒柔光）
-        .shadow(
-            color: variant == .prominent
-                ? Color(red: 0xDC / 255.0, green: 0xEA / 255.0, blue: 0xFF / 255.0).opacity(isHovered ? 0.55 : 0.16)
-                : Color.clear,
-            radius: isHovered ? 12 : 4,
-            x: 0,
-            y: 0
-        )
-        .shadow(
-            color: Color.black.opacity(variant == .prominent ? 0.42 : 0.22),
-            radius: isHovered ? 8 : 5,
-            x: 0,
-            y: isHovered ? 4 : 2
-        )
+    }
+
+    private func ambientGlowColor(dark: Bool, over: Bool) -> Color {
+        switch variant {
+        case .prominent:
+            return Color(red: 0.80, green: 0.89, blue: 1.0).opacity(over ? (dark ? 0.32 : 0.22) : (dark ? 0.08 : 0.0))
+        case .destructive:
+            return Color(red: 0.95, green: 0.24, blue: 0.28).opacity(over ? (dark ? 0.24 : 0.14) : 0.0)
+        case .regular:
+            return Color(red: 0.76, green: 0.86, blue: 1.0).opacity(over ? (dark ? 0.12 : 0.10) : 0.0)
+        }
     }
 }

@@ -61,3 +61,11 @@ final class WorkspaceMigrationTests: XCTestCase {
         XCTAssertThrowsError(try FileManager.migrateDefaultInternalTestWorkspace(confirmed: true))
     }
 }
+
+extension WorkspaceMigrationTests {
+    func testDefaultSupportDirectoryUsesExistingLegacySafarierAIWorkspace() throws {
+        let legacy = base.appendingPathComponent("Safarier AI", isDirectory: true)
+        try FileManager.default.createDirectory(at: legacy, withIntermediateDirectories: false)
+        XCTAssertEqual(FileManager.safarierSupportDirectory(in: base), legacy)
+    }
+}

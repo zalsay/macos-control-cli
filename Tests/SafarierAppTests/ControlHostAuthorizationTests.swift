@@ -95,6 +95,37 @@ final class ControlHostAuthorizationTests: XCTestCase {
         XCTAssertEqual(authorizationCalls, 0)
     }
 
+    func testOnlyUnsentPermissionPreflightProducesActionableAuthorizationErrors() async throws {
+        typealias Failure = ControlAppleEventClient.Failure
+        XCTAssertEqual(Failure.transport(status: -1744, sent: false, phase: 3), .consentRequired)
+        XCTAssertEqual(Failure.transport(status: -1743, sent: false, phase: 3), .notPermitted)
+        XCTAssertEqual(Failure.transport(status: -1743, sent: false, phase: 1), .unavailable)
+        XCTAssertEqual(Failure.transport(status: -1743, sent: false, phase: 4), .unavailable)
+        XCTAssertEqual(Failure.transport(status: -1712, sent: false, phase: 3), .unavailable)
+        XCTAssertEqual(Failure.transport(status: -1743, sent: true, phase: 8), .indeterminate)
+
+        for (failure, code, hint) in [(Failure.consentRequired, "CONSENT_REQUIRED", "sfa authorize --request"),
+                                      (.notPermitted, "APPLE_EVENTS_NOT_PERMITTED", "系统设置")] {
+            var permissionRequests = 0
+            let broker = ControlBroker(testSender: { _ in throw failure }, testAuthorization: { _ in
+                permissionRequests += 1
+                return ControlAuthorization.Reply(status: "allowed", osStatus: 0)
+            })
+            for operation in [ControlOperation.connect(profileID: UUID()), .capabilities] {
+                let handled = await broker.handle(ControlRequest(requestID: UUID(), operation: operation))
+                let result = try reply(handled)
+                XCTAssertEqual(result.status, "error")
+                XCTAssertEqual(result.error, code)
+                XCTAssertTrue(result.message?.contains(hint) == true)
+                XCTAssertNil(result.connection)
+                XCTAssertNil(handled.1)
+            }
+            XCTAssertEqual(permissionRequests, 0, "A connect or capabilities request must not prompt")
+            let status = try reply(await broker.handle(ControlRequest(requestID: UUID(), operation: .status)))
+            XCTAssertEqual(status.readyToStop, true)
+        }
+    }
+
     private func reply(_ value: (Data, UUID?)) throws -> ControlBrokerReply {
         try JSONDecoder().decode(ControlBrokerReply.self, from: value.0)
     }

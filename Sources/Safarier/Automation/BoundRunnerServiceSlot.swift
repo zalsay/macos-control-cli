@@ -78,6 +78,11 @@ final class BoundRunnerServiceSlot {
         #else
         case .capabilities, .openSession, .getState, .screenshot, .move, .mouseDown, .mouseUp, .cancel, .closeSession, .releaseControl, .commitControlRelease:
             break
+        case .navigate(let url):
+            // Only an already registered browser may submit an explicit web URL.
+            guard registeredSession != nil, let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
+                return .failure(AutomationError(code: .uiPolicyUnavailable))
+            }
         case .click, .insertText, .key:
             // This slot has no live held state: false is only for static shape
             // filtering. The page independently checks actual held/focus/sequence.

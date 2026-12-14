@@ -14,7 +14,7 @@ public actor AutomationRunnerClient {
     public nonisolated let pid: Int32 = 1
     public nonisolated let runnerInstanceID = UUID()
     public nonisolated let ownershipID = UUID()
-    public private(set) var transfers = 0, borrowedReleases = 0
+    public private(set) var transfers = 0, borrowedReleases = 0, closedBorrowed = 0
     public init() {}
     public func takeValidatedReleasedOwner(matching receipt: ControlReleaseReceipt) throws -> OwnedRunnerProcess {
         transfers += 1
@@ -22,11 +22,16 @@ public actor AutomationRunnerClient {
     }
     public func confirmRegisteredRelease(matching receipt: ControlReleaseReceipt) throws { borrowedReleases += 1 }
     public func request(_ request: AutomationRequest, timeoutSeconds: Double) async throws -> AutomationReply { AutomationReply() }
-    public func close() {}
+    public func finishRegisteredReleaseTransport() { closedBorrowed += 1 }
+    public func close() { closedBorrowed += 1 }
     public func closeAndWait(timeoutSeconds: Double) async throws -> ProcessExit? { nil }
 }
 public actor RegisteredRunnerChannel {
     public private(set) var drains = 0
-    public init() {}
-    public func confirmDrained(epoch: UUID, timeoutSeconds: Double = 2) async throws { drains += 1 }
+    private let check: @Sendable () async throws -> Void
+    public init(check: @escaping @Sendable () async throws -> Void = {}) { self.check = check }
+    public func confirmDrained(epoch: UUID, timeoutSeconds: Double = 2) async throws {
+        drains += 1
+        try await check()
+    }
 }

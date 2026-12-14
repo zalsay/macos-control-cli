@@ -170,6 +170,7 @@ final class ManagerAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
             systemTerminationWaitingOnExplicitExit = true
             return .terminateLater
         }
+        guard !presentingExit else { return .terminateCancel }
         let effects = state.handle(.quitRequested(pendingCommands: ManagerAutomationHooks.combinedPendingWork))
         if effects.contains(.deferTermination) {
             if effects.contains(.cancelPending) {
@@ -193,6 +194,7 @@ final class ManagerAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
         apply(state.handle(.pendingCommandsChanged(ManagerAutomationHooks.combinedPendingWork)))
     }
     func applicationWillTerminate(_ notification: Notification) {
+        model?.closeBrowserSession()
         DshService.shared.stop()
         saveManagerWindowSize()
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor); self.keyMonitor = nil }
@@ -294,7 +296,7 @@ final class ManagerAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
                 onExplicitExit: onExplicitExit,
                 explicitExitInFlight: { [weak self] in
                     guard let self else { return true }
-                    return explicitExitState.isShutdownInFlight || hostTerminationPending
+                    return presentingExit || explicitExitState.isShutdownInFlight || hostTerminationPending
                 }
             )
             self.menu = menu; NSApp.mainMenu = menu.make()
@@ -347,6 +349,7 @@ final class ManagerAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
     }
 
     private func closeManagerPanel() {
+        guard !presentingExit else { return }
         window?.close()
     }
 
@@ -354,39 +357,37 @@ final class ManagerAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
     private func fullExitSnapshot() throws -> [ManagerExitTarget] {
         try ManagerExitInventory.snapshot(dshPID: DshService.shared.fullExitProcessID)
     }
-    private func confirmExit(_ targets: [ManagerExitTarget], force: Bool) -> Bool {
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = force ? "强制结束剩余进程？" : "\(DisplayText.completeExit)？"
-        let summary = force ? "以下进程未正常退出。强制结束可能丢失未保存的页面或中断控制会话。取消将保留 Manager，已正常退出的进程不会重新启动。" : "将关闭当前安装的 Runner、受管理的 DSH 和 SFA 服务（含独立运行目录），然后退出 Manager。请先保存浏览器工作。"
-        let pending = ManagerAutomationHooks.combinedPendingWork
-        let work = pending > 0 ? "\n当前还有 \(pending) 项控制工作；强制退出会中断这些工作。" : ""
-        alert.informativeText = summary + work
-        let lines = (force ? [] : ["Manager · PID \(getpid())"]) + targets.map(\.label)
-        if !lines.isEmpty {
-            let list = NSTextView()
-            list.isEditable = false; list.drawsBackground = false
-            list.isVerticallyResizable = true; list.autoresizingMask = [.width]
-            list.textContainer?.widthTracksTextView = true
-            list.string = lines.joined(separator: "\n")
-            let box = NSScrollView(frame: NSRect(x: 0, y: 0, width: 400, height: min(160, 24 + 19 * lines.count)))
-            box.hasVerticalScroller = true; box.documentView = list
-            list.frame.size = box.contentSize
-            alert.accessoryView = box
+    private func confirmExit(_ targets: [ManagerExitTarget], force: Bool, completion: @escaping (Bool) -> Void) {
+        guard !presentingExit else { completion(false); return }
+        if window?.isVisible != true || window?.isMiniaturized == true {
+            window?.deminiaturize(nil)
+            showManager()
         }
-        alert.addButton(withTitle: "取消").keyEquivalent = "\r"
-        alert.addButton(withTitle: force ? "强制结束列出的进程" : DisplayText.completeExit)
-        return alert.runModal() == .alertSecondButtonReturn
+        guard let window else { completion(false); return }
+        var rows: [ManagerExitConfirmation.ProcessRow] = force ? [] : [.init(name: "Manager", pid: getpid())]
+        rows += targets.map { .init(name: $0.displayName, pid: $0.pid, detail: $0.displayDetail) }
+        let request = ManagerExitConfirmation.Request(exitTitle: DisplayText.completeExit, force: force,
+                                                      pendingWork: ManagerAutomationHooks.combinedPendingWork, rows: rows)
+        presentingExit = true
+        ManagerExitSheet.present(request, on: window) { [weak self] confirmed in
+            guard let self else { completion(false); return }
+            presentingExit = false
+            completion(confirmed)
+        }
     }
+
     private func requestExplicitExit() {
         guard !presentingExit, !explicitExitState.isShutdownInFlight, !hostTerminationPending else { return }
-        presentingExit = true
-        defer { presentingExit = false }
         confirmedPendingCancellation = false
         let targets: [ManagerExitTarget]
         do { targets = try fullExitSnapshot() } catch { presentExplicitExitFailure(error); return }
-        guard confirmExit(targets, force: false) else { return }
+        confirmExit(targets, force: false) { [weak self] confirmed in
+            guard confirmed else { return }
+            self?.beginConfirmedExit(targets)
+        }
+    }
 
+    private func beginConfirmedExit(_ targets: [ManagerExitTarget]) {
         switch explicitExitState.request(pendingWork: ManagerAutomationHooks.combinedPendingWork, allowBusyPreflight: true) {
         case .refusePendingWork:
             showPendingWorkExitRefusal(ManagerAutomationHooks.combinedPendingWork)
@@ -456,7 +457,10 @@ final class ManagerAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
         let remaining = await ManagerExitInventory.wait(targets)
         try checkScope()
         if !remaining.isEmpty || ManagerAutomationHooks.combinedPendingWork > 0 {
-            guard confirmExit(remaining, force: true) else { throw CancellationError() }
+            let confirmed = await withCheckedContinuation { continuation in
+                confirmExit(remaining, force: true) { continuation.resume(returning: $0) }
+            }
+            guard confirmed else { throw CancellationError() }
             try checkScope()
             confirmedPendingCancellation = ManagerAutomationHooks.combinedPendingWork > 0
             if confirmedPendingCancellation { ManagerAutomationHooks.cancelPendingCommands?() }

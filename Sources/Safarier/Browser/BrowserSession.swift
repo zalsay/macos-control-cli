@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import WebKit
 import SafarierCore
 import SafarierWebKit
@@ -6,7 +7,7 @@ import SafarierWebKit
 /// 一个 Runner 进程 = 一个环境的浏览会话。所有窗口和标签共用同一个 WKWebViewConfiguration：
 /// 同一个网站数据存储、同一个代理（或 sing-box）、同样的原生引擎接口设置和机型模拟。
 @MainActor
-final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
+final class BrowserSession: NSObject, ObservableObject, NSApplicationDelegate, BrowserActions {
     static let defaultContentSize = NSSize(width: 1280, height: 800)
 
     private(set) var executionPolicy: BrowserExecutionPolicy
@@ -18,7 +19,7 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
     #endif
     let profile: Profile
     let workspace: SafarierWorkspace?
-    var bookmarkWorkspace: SafarierWorkspace? { workspace }
+    let bookmarkStore: BookmarkStore?
     public let webCredentialStore: WebCredentialStore
     private let tabSessionStore: TabSessionStore?
     private var saveSessionTimer: Timer?
@@ -32,6 +33,9 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
     private(set) var report: PrivacyCapabilityReport
     private let deviceSimulation: DeviceSimulation?
     private var controllers: [BrowserWindowController] = []
+    let isEmbedded: Bool
+    @Published private(set) var selectedEmbeddedTab: BrowserWindowController?
+    @Published var showsEmbeddedTabOverview = false
     private var sourceWindows: [PageSourceWindowController] = []
     private var reportPrinted = false
     private var promoteOnActivation: Bool
@@ -45,21 +49,28 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
     /// 和管理器里环境头像一样的配色（按 id 固定），方便认出窗口属于哪个环境。
     private static let palette: [NSColor] = [.systemBlue, .systemPurple, .systemPink, .systemOrange, .systemTeal, .systemGreen, .systemIndigo, .systemMint, .systemBrown]
 
-    init(profile: Profile, output: WebViewConfigurationFactory.Output, outboundDescription: String, diagnostics: SPIDiagnostics, promoteOnActivation: Bool = false, workspace: SafarierWorkspace? = nil) {
+    init(profile: Profile, output: WebViewConfigurationFactory.Output, outboundDescription: String, diagnostics: SPIDiagnostics, promoteOnActivation: Bool = false, workspace: SafarierWorkspace? = nil, embedded: Bool = false) {
+        self.isEmbedded = embedded
         self.promoteOnActivation = promoteOnActivation
         self.initialNonActivatingPresentation = promoteOnActivation
         self.executionPolicy = output.executionPolicy
         self.profile = profile
         self.workspace = workspace
+        self.bookmarkStore = workspace.map {
+            embedded ? BookmarkStore(managerBrowserIn: $0) : BookmarkStore(workspace: $0, profileID: profile.id)
+        }
         if let workspace, output.executionPolicy == .interactive, profile.mode == .persistent {
-            self.tabSessionStore = TabSessionStore(workspace: workspace, profileID: profile.id)
+            self.tabSessionStore = embedded
+                ? TabSessionStore(sessionsDirectory: workspace.root.appendingPathComponent("manager-browser-sessions"), profileID: profile.id)
+                : TabSessionStore(workspace: workspace, profileID: profile.id)
         } else {
             self.tabSessionStore = nil
         }
         if let workspace, profile.mode == .ephemeral {
             try? TabSessionStore(workspace: workspace, profileID: profile.id).clear()
         }
-        self.webCredentialStore = WebCredentialStore(workspace: workspace, profileID: profile.id, isEphemeral: profile.mode == .ephemeral)
+        self.webCredentialStore = WebCredentialStore(workspace: workspace, profileID: profile.id,
+            isEphemeral: profile.mode == .ephemeral, scope: embedded ? .managerCustomPage : .browserProfile)
         self.configuration = output.configuration
         self.report = output.report
         self.device = profile.deviceModel.flatMap(MacDeviceModel.preset)
@@ -80,8 +91,15 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
         self.startPageDetails = details
         super.init()
         if output.executionPolicy == .interactive {
-            output.configuration.userContentController.addUserScript(FormAutofillBridge.userScript)
-            output.configuration.userContentController.add(WeakScriptMessageHandler(self), name: FormAutofillBridge.messageHandlerName)
+            let scripts = output.configuration.userContentController
+            if embedded {
+                scripts.addUserScript(FormAutofillBridge.managerUserScript)
+                scripts.add(WeakScriptMessageHandler(self), contentWorld: FormAutofillBridge.managerContentWorld,
+                            name: FormAutofillBridge.messageHandlerName)
+            } else {
+                scripts.addUserScript(FormAutofillBridge.userScript)
+                scripts.add(WeakScriptMessageHandler(self), name: FormAutofillBridge.messageHandlerName)
+            }
         }
         downloads.onChange = { [weak self] in self?.controllers.forEach { $0.downloadsChanged() } }
     }
@@ -458,6 +476,48 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
 
     // MARK: - 窗口与标签
 
+    func startEmbedded(url: URL?, restore: Bool = true) {
+        isRestoringSession = true
+        defer { isRestoringSession = false }
+        if restore, let saved = (try? tabSessionStore?.load())?.windows.first, !saved.tabs.isEmpty {
+            for tab in saved.tabs { openTab(in: nil, url: tab.url, background: true) }
+            selectEmbeddedTab(controllers.indices.contains(saved.selectedTabIndex) ? controllers[saved.selectedTabIndex] : controllers[0])
+        } else {
+            openTab(in: nil, url: url)
+        }
+    }
+
+    func selectEmbeddedTab(_ controller: BrowserWindowController) {
+        selectedEmbeddedTab?.closeBrowserPopovers()
+        selectedEmbeddedTab = controller
+        showsEmbeddedTabOverview = false
+        tabSelectionChanged()
+    }
+
+    func closeEmbeddedTab(_ controller: BrowserWindowController) {
+        guard let index = controllers.firstIndex(where: { $0 === controller }) else { return }
+        let wasSelected = selectedEmbeddedTab === controller
+        controller.disposeBrowserTab()
+        if controllers.isEmpty {
+            openTab(in: nil, url: nil)
+        } else if wasSelected {
+            selectEmbeddedTab(controllers[min(index, controllers.count - 1)])
+        } else {
+            objectWillChange.send()
+        }
+    }
+
+    func closeEmbeddedBrowser() {
+        saveSessionState()
+        cancelPendingSaveSessionState()
+        isClosingWindow = true
+        for controller in controllers { controller.disposeBrowserTab() }
+        selectedEmbeddedTab = nil
+        configuration.userContentController.removeScriptMessageHandler(
+            forName: FormAutofillBridge.messageHandlerName, contentWorld: FormAutofillBridge.managerContentWorld
+        )
+    }
+
     func start(url: URL?) {
         guard allowUI(.start) else { return }
         if let tabSessionStore, executionPolicy == .interactive, profile.mode == .persistent,
@@ -557,6 +617,7 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
     /// 新窗口。`configuration` 来自网页的 window.open（必须用它，opener 关系才在）；`contentSize` 是弹窗要求的尺寸。
     @discardableResult
     func openWindow(url: URL?, configuration popupConfiguration: WKWebViewConfiguration? = nil, contentSize: NSSize? = nil) -> BrowserWindowController {
+        if isEmbedded { return openTab(in: selectedEmbeddedTab, url: url, configuration: popupConfiguration) }
         // 级联的参照窗口要在新窗口建出来之前取；当前是源代码窗口时退回最前面的浏览窗口，一个都没有就居中。
         let anchor = (keyController ?? frontmostController)?.window
         let controller = contentSize.map { makeController(configuration: popupConfiguration, contentSize: $0) }
@@ -579,6 +640,14 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
     /// 在 `host` 所在窗口里加一个标签。`background` 为 true 时不切过去（⌘点按链接）。
     @discardableResult
     func openTab(in host: BrowserWindowController?, attachTo: BrowserWindowController? = nil, url: URL?, configuration popupConfiguration: WKWebViewConfiguration? = nil, background: Bool = false) -> BrowserWindowController {
+        if isEmbedded {
+            let controller = makeController(configuration: popupConfiguration, contentSize: Self.defaultContentSize)
+            if !background || selectedEmbeddedTab == nil { selectEmbeddedTab(controller) }
+            else { objectWillChange.send() }
+            show(controller, url: url, popup: popupConfiguration != nil, background: background)
+            scheduleDebouncedSaveSessionState()
+            return controller
+        }
         guard let host else { return openWindow(url: url, configuration: popupConfiguration) }
         let controller = makeController(configuration: popupConfiguration, contentSize: host.window.contentLayoutRect.size)
         let anchorWindow = attachTo?.window ?? host.window
@@ -600,7 +669,7 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
     private func show(_ controller: BrowserWindowController, url: URL?, popup: Bool, background: Bool) {
         guard popup else { return controller.load(url) }
         controller.updateState()
-        if !background { controller.window.makeFirstResponder(controller.webView) }
+        if !background { controller.presentationWindow?.makeFirstResponder(controller.webView) }
     }
 
     private func makeController(configuration popupConfiguration: WKWebViewConfiguration?, contentSize: NSSize, nonActivating: Bool = false) -> BrowserWindowController {
@@ -696,6 +765,12 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
     // MARK: - 标签页会话持久化与恢复
 
     func snapshotOpenWindows() -> [SavedSessionWindow] {
+        if isEmbedded {
+            guard !controllers.isEmpty else { return [] }
+            let tabs = controllers.map { SavedTab(url: $0.displayURL, title: $0.tabTitle) }
+            let selected = controllers.firstIndex { $0 === selectedEmbeddedTab } ?? 0
+            return [SavedSessionWindow(tabs: tabs, selectedTabIndex: selected)]
+        }
         var seenWindowIDs = Set<ObjectIdentifier>()
         var savedWindows: [SavedSessionWindow] = []
 
@@ -797,12 +872,14 @@ final class BrowserSession: NSObject, NSApplicationDelegate, BrowserActions {
     }
 
     private var keyController: BrowserWindowController? {
+        if isEmbedded { return selectedEmbeddedTab }
         guard let key = NSApp.keyWindow else { return nil }
         return controllers.first { $0.window === key }
     }
 
     /// 最前面的浏览窗口（当前 key window 是源代码窗口等非浏览窗口时用它）；都不在屏幕上时取最后打开的。
     var frontmostController: BrowserWindowController? {
+        if isEmbedded { return selectedEmbeddedTab }
         for window in NSApp.orderedWindows {
             if let controller = controllers.first(where: { $0.window === window }) { return controller }
         }
@@ -937,7 +1014,7 @@ extension BrowserSession: WKScriptMessageHandler {
     }
 }
 
-private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
+final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
     weak var target: WKScriptMessageHandler?
     init(_ target: WKScriptMessageHandler) { self.target = target }
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {

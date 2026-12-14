@@ -24,7 +24,8 @@ public enum ControlProtocol {
         guard data.count == Int(n) + 4 else { throw ControlError.invalidRequest }
         return Data(data.dropFirst(4))
     }
-    private static func object(_ data: Data) throws -> [String:Any] {
+    /// Shared size, UTF-8 and duplicate-key preflight for control JSON.
+    public static func checkedJSONObject(_ data: Data) throws -> [String:Any] {
         guard !data.isEmpty, data.count <= AutomationLimits.frameBytes else { throw ControlError.frameTooLarge }
         do { return try AutomationJSONBoundary.object(data) } catch { throw ControlError.invalidRequest }
     }
@@ -40,7 +41,7 @@ public enum ControlProtocol {
         try encode(["version":1,"kind":"hello","nonce":hello.nonce.uuidString,"instance":hello.instance.uuidString])
     }
     public static func decodeHello(_ data: Data) throws -> ControlHello {
-        let root = try object(data); try version(root)
+        let root = try checkedJSONObject(data); try version(root)
         guard Set(root.keys) == ["version","kind","nonce","instance"], root["kind"] as? String == "hello", let nonce = (root["nonce"] as? String).flatMap(UUID.init(uuidString:)), let instance = (root["instance"] as? String).flatMap(UUID.init(uuidString:)) else { throw ControlError.invalidRequest }
         return ControlHello(nonce:nonce,instance:instance)
     }
@@ -71,14 +72,14 @@ public enum ControlProtocol {
         case .press(let c,let f,let key,let shift): name = "press"; pair(c,f); params["key"] = key.rawValue; params["shift"] = shift
         case .pressEnterAndWait(let c,let f): name = "pressEnterAndWait"; pair(c,f)
         case .clickAndWait(let c,let f,let x,let y): name = "clickAndWait"; point(c,f,x,y)
-        case .help, .daemonStart, .daemonServe, .typeFromStdin: throw ControlError.invalidRequest
+        case .help, .daemonStart, .daemonServe, .typeFromStdin, .batchFromStdin: throw ControlError.invalidRequest
         }
         let data = try encode(["version":1,"requestID":request.requestID.uuidString,"operation":name,"parameters":params])
         guard try decodeRequest(data) == request else { throw ControlError.invalidRequest }
         return data
     }
     public static func decodeRequest(_ data: Data) throws -> ControlRequest {
-        let root = try object(data); try version(root)
+        let root = try checkedJSONObject(data); try version(root)
         guard Set(root.keys) == ["version","requestID","operation","parameters"], let id = (root["requestID"] as? String).flatMap(UUID.init(uuidString:)), let name = root["operation"] as? String, let params = root["parameters"] as? [String:Any] else { throw ControlError.invalidRequest }
         let expected: Set<String>
         switch name {

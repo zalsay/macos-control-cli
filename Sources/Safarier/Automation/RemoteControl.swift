@@ -16,7 +16,7 @@ enum RemoteControlPolicy {
             if case let .navigate(_, url) = operation { return safeURL(url) }
             return true
         case .authorizationRequest, .authorizationStatus,
-             .help, .daemonStart, .daemonServe, .daemonStop, .selectFile, .typeFromStdin:
+             .help, .daemonStart, .daemonServe, .daemonStop, .selectFile, .typeFromStdin, .batchFromStdin:
             return false
         }
     }

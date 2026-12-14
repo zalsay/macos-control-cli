@@ -78,7 +78,7 @@ final class KernelIdentityBridge {
     let role: BoundBundleRole
     let mainExecutablePath: String
     let runnerExecutablePath: String
-    #if !SAFARIER_INTERNAL_TEST_APP
+    #if !SAFARIER_INTERNAL_TEST_APP && !SAFARIER_BOUND_LOCAL_RELEASE
     private let bundle: BundleResourcePin
     #endif
     private let selfExpected: BIProcess
@@ -145,7 +145,7 @@ final class KernelIdentityBridge {
         try Self.checked(deadline, .selfCapture) { bi_capture_self_diagnostic(&ownPin,$0,&initial,$1) }
         stage = .selfMatch
         guard bi_match(&ownPin,&me,&initial) != 0 else { throw IdentityBridgeError.rejected }
-        #if !SAFARIER_INTERNAL_TEST_APP
+        #if !SAFARIER_INTERNAL_TEST_APP && !SAFARIER_BOUND_LOCAL_RELEASE
         // The isolated fixture/observer variants still verify their pinned resources.
         stage = .mainBundle
         let bundle = try BundleResourcePin.capture(root: roles.outerRoot, contract: .localCandidate, deadline: deadline)
@@ -162,7 +162,7 @@ final class KernelIdentityBridge {
         try Self.checked(deadline, .selfCapture) { bi_capture_self_diagnostic(&ownPin,$0,&post,$1) }
         stage = .selfRematch
         guard bi_match(&ownPin,&me,&post) != 0, bi_evidence_same(&initial,&post) != 0 else { throw IdentityBridgeError.rejected }
-        #if SAFARIER_INTERNAL_TEST_APP
+        #if SAFARIER_INTERNAL_TEST_APP || SAFARIER_BOUND_LOCAL_RELEASE
         fputs("phase=process-self verified=true executablePathMatched=true\n", stderr)
         #else
         fputs("phase=bundle-self verified=true executablePathMatched=true bundleValidated=true\n",stderr)
@@ -181,7 +181,7 @@ final class KernelIdentityBridge {
         guard bi_match(&selfPin,&expected,&observation) != 0,
               bi_evidence_same(&selfBaseline,&observation) != 0 else { throw IdentityBridgeError.rejected }
     }
-    #if !SAFARIER_INTERNAL_TEST_APP
+    #if !SAFARIER_INTERNAL_TEST_APP && !SAFARIER_BOUND_LOCAL_RELEASE
     func checkResources(deadline: FrameDeadline) throws {
         try bundle.revalidate(deadline: deadline)
     }

@@ -102,9 +102,9 @@ struct DshControlledRuntime {
     }
 
     static let reviewedAnchor: Anchor? = Anchor(
-        imageSHA256: "0f29271d5109a558f5b72eca5b54e5eac101b3253bcb0a5d94fd8b7642ef9f47",
-        manifestSHA256: "6302ccf5f9e3dc649f11a231f691ea61166bf6cdabbedf29a31526ad152e7082",
-        nodeSHA256: "27db838bb204ef7c21df2931f5656e4c8fb32e6e947f363a402b49714d32b5b1",
+        imageSHA256: "4f38e9461b6f06f820870e815247722a3c9fa4e01412b92e9b9be906d165cd82",
+        manifestSHA256: "a1139a2ca2a3dafe736396bf429ad7252c559a2fceb8fd7ab5cda333979a3bab",
+        nodeSHA256: "ba7073582822078d8c90bca3facacc46690bc5366fab4b815aeef9148cd6e854",
         nodeTeamID: "HX7739G8FX"
     )
 

@@ -118,7 +118,7 @@ public actor RegisteredRunnerChannel {
             let ready = try AutomationHandshakeCodec.readResponse(response, expectedProfileID: profileID, expectedNonce: nonce, expectedPID: owner.pid)
             stage = .selfCheck
             try bridge.checkSelf(deadline: d)
-            #if !SAFARIER_INTERNAL_TEST_APP
+            #if !SAFARIER_INTERNAL_TEST_APP && !SAFARIER_BOUND_LOCAL_RELEASE
             stage = .resources
             try bridge.checkResources(deadline: d)
             #endif
@@ -149,7 +149,7 @@ public actor RegisteredRunnerChannel {
             guard !closed, owner.isRunning else { throw IdentityBridgeError.rejected }
             stage = .selfCheck
             try bridge.checkSelf(deadline: d)
-            #if !SAFARIER_INTERNAL_TEST_APP
+            #if !SAFARIER_INTERNAL_TEST_APP && !SAFARIER_BOUND_LOCAL_RELEASE
             stage = .resources
             try bridge.checkResources(deadline: d)
             #endif
@@ -353,7 +353,7 @@ public enum RegisteredRunnerServer {
             let challenge = try AutomationHandshakeCodec.readChallenge(hello, expectedProfileID: profileID)
             stage = .selfCheck
             try bridge.checkSelf(deadline: first)
-            #if !SAFARIER_INTERNAL_TEST_APP
+            #if !SAFARIER_INTERNAL_TEST_APP && !SAFARIER_BOUND_LOCAL_RELEASE
             stage = .resources
             try bridge.checkResources(deadline: first)
             #endif
@@ -377,7 +377,7 @@ public enum RegisteredRunnerServer {
                 let d = try RegistrationFrame.deadline()
                 let epoch = try RegistrationFrame.read(request, kind: "generation")
                 try bridge.checkSelf(deadline: d)
-                #if !SAFARIER_INTERNAL_TEST_APP
+                #if !SAFARIER_INTERNAL_TEST_APP && !SAFARIER_BOUND_LOCAL_RELEASE
                 try bridge.checkResources(deadline: d)
                 #endif
                 try checkController(d)

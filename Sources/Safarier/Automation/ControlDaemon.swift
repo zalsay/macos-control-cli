@@ -1,3 +1,4 @@
+import CryptoKit
 import Darwin
 import Dispatch
 import Foundation
@@ -9,6 +10,7 @@ struct ControlBrokerReply: Codable {
     let requestID: UUID
     var status: String
     var error: String?
+    var message: String?
     var readyToStop: Bool?
     var connection: UUID?
     var frame: UUID?
@@ -170,6 +172,21 @@ final class ControlBroker {
     #endif
 
     private func response(_ request: ControlRequest, _ code: String) -> ControlBrokerReply { ControlBrokerReply(request.requestID, status: "error", error: code) }
+
+    private func permissionFailure(_ request: ControlRequest, error: Error) -> ControlBrokerReply? {
+        guard let failure = error as? ControlAppleEventClient.Failure else { return nil }
+        var reply: ControlBrokerReply
+        switch failure {
+        case .consentRequired:
+            reply = response(request, "CONSENT_REQUIRED")
+            reply.message = "连接不会弹出授权框。请在同一个执行宿主运行 sfa authorize --request，确认允许后再试。若为 Manager 启动的 Host，请用该 Host 的授权入口。"
+        case .notPermitted:
+            reply = response(request, "APPLE_EVENTS_NOT_PERMITTED")
+            reply.message = "macOS 未许可 Apple Events；请在系统设置 → 隐私与安全性 → 自动化中检查实际执行宿主对 Safarier AI 的权限。"
+        case .unavailable, .indeterminate: return nil
+        }
+        return reply
+    }
     private func point(_ x: Double, _ y: Double, frame: UUID, session: Session) throws -> ViewportPoint {
         guard let viewport = session.frameViewport(frame), let p = ControlRuntime.nativePoint(x: x, y: y, viewport: viewport) else { throw ControlRuntime.Failure.unsafe }
         return p
@@ -255,7 +272,7 @@ final class ControlBroker {
         }
         if case .capabilities = request.operation {
             do { guard case let .capabilities(caps) = try await exchange(request.requestID, .capabilities, nil) else { return response(request, "INVALID_REPLY") }; result.capabilities = caps; return result }
-            catch { return response(request, "UNAVAILABLE") }
+            catch { return permissionFailure(request, error: error) ?? response(request, "UNAVAILABLE") }
         }
         if case .authorizationRequest = request.operation {
             guard hostProfileID != nil else { return response(request, "HOST_PROFILE_REQUIRED") }
@@ -308,7 +325,7 @@ final class ControlBroker {
             } catch let error as AutomationError {
                 return response(request, error.code.rawValue)
             } catch ControlAppleEventClient.Failure.unavailable { return response(request, "UNAVAILABLE") }
-            catch { return response(request, "INDETERMINATE_RESULT") }
+            catch { return permissionFailure(request, error: error) ?? response(request, "INDETERMINATE_RESULT") }
         }
         let connection: UUID
         switch request.operation {
@@ -447,7 +464,7 @@ final class ControlBroker {
             return response(request, error.code.rawValue)
         } catch {
             #if SAFARIER_BOUND_LOCAL_CANDIDATE
-            let code = (error as? ControlAppleEventClient.Failure).map { $0 == .unavailable ? "sender_unavailable" : "sender_indeterminate" } ?? "other"
+            let code = ControlAppleEventClient.failureLabel(error)
             NavigationDiagnostic.emit(traceRequest, "broker.exchange.catch", code)
             #endif
             session.uncertain = true
@@ -464,13 +481,29 @@ final class ControlBroker {
     }
 }
 
+/// Local SFA entry-point policy. The frame transport has no caller or
+/// installation allow/deny decision of its own.
+enum ControlCallerAuthorization {
+    static func peer(_ descriptor: Int32) throws -> CSControlPeer {
+        var proof = CSControlPeer()
+        guard cs_control_verify_peer(descriptor, &proof) == 1 else { throw ControlRuntime.Failure.unsafe }
+        return proof
+    }
+
+    static func installationInstance(_ path: String) -> UUID {
+        let canonical = URL(fileURLWithPath: path, isDirectory: true).resolvingSymlinksInPath().standardizedFileURL.path
+        let bytes = Array(SHA256.hash(data: Data(canonical.utf8)).prefix(16))
+        return UUID(uuid: (bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7], bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]))
+    }
+}
+
 @MainActor
 enum ControlDaemon {
     static func serve(applicationPath: String, runtimePath: String) throws {
         guard cs_control_verify_self() == 1 else { throw ControlRuntime.Failure.unsafe }
         let runtime = try ControlRuntime(path: runtimePath, create: true)
         let broker = try ControlBroker(applicationPath: applicationPath, runtimePath: runtimePath)
-        let instance = ControlRuntime.applicationInstance(applicationPath)
+        let instance = ControlCallerAuthorization.installationInstance(applicationPath)
         let admission = ControlAdmission()
         guard let startupLock = try runtime.acquireStartupLock(waitSeconds: 3) else {
             throw ControlRuntime.Failure.indeterminate
@@ -493,17 +526,13 @@ enum ControlDaemon {
             catch { Darwin.close(descriptor); admission.finish(ordinary: false); return }
             DispatchQueue.global(qos: .userInitiated).async {
                 do {
-                    try runtime.validateSocket(socketPin)
-                    let (request, peer, hello) = try ControlRuntime.serverReceive(descriptor, instance: instance)
-                    try runtime.validateSocket(socketPin)
+                    _ = try ControlCallerAuthorization.peer(descriptor)
+                    let (request, hello) = try ControlRuntime.serverReceive(descriptor)
+                    guard hello.instance == instance else { throw ControlRuntime.Failure.protocolError }
                     let ordinary: Bool
                     switch request.operation { case .cancel, .disconnect, .release, .daemonStop, .authorizationStatus: ordinary = false; default: ordinary = true }
                     guard admission.claim(ordinary: ordinary) else { Darwin.close(descriptor); admission.finish(ordinary: false); return }
                     Task { @MainActor in
-                        do {
-                            try runtime.validateSocket(socketPin)
-                            guard ControlRuntime.samePeer(peer, try ControlRuntime.peer(descriptor)) else { throw ControlRuntime.Failure.unsafe }
-                        } catch { Darwin.close(descriptor); admission.finish(ordinary: ordinary); return }
                         let (reply, acknowledgement) = await broker.handle(request)
                         let shouldStop: Bool
                         if case .daemonStop = request.operation,
@@ -515,8 +544,7 @@ enum ControlDaemon {
                             defer { Darwin.close(descriptor); admission.finish(ordinary: ordinary) }
                             var received = false
                             do {
-                                try runtime.validateSocket(socketPin)
-                                try ControlRuntime.serverReply(descriptor, reply: reply, peer: peer, hello: hello)
+                                try ControlRuntime.serverReply(descriptor, reply: reply, hello: hello)
                                 received = true
                             } catch {
                                 #if SAFARIER_BOUND_LOCAL_CANDIDATE

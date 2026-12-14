@@ -24,8 +24,10 @@ struct JEVConfigView: View {
                     Divider().opacity(0.3)
                     HStack {
                         Spacer()
-                        Button("关闭", role: .cancel) { dismiss() }
-                            .keyboardShortcut(.cancelAction)
+                        LiquidGlassButton(title: "关闭", systemImage: nil, variant: .regular, size: .regular) {
+                            dismiss()
+                        }
+                        .keyboardShortcut(.cancelAction)
                     }
                     .padding(16)
                     .background(Color.black.opacity(0.2))

@@ -83,7 +83,13 @@ DSH 工作台使用固定地址与端口。若旧进程仍在监听，面板会�
 
 此行为要求运行中的 Runner 已支持重连。旧版已打开的环境仍可能返回 `PROFILE_ALREADY_RUNNING`，需先保存页面内容，再由新版 Manager 启动一次。环境授权关闭、进程或环境身份不一致、旧输入无法确认已释放时，不会接管。随 Manager 退出的 DSH 任务不会自动恢复。
 
+本地 SFA 的 Unix socket 负责分帧和收发；原生 CLI 与 daemon 在各自入口核验对端，Manager 继续核验授权和环境会话。启动与停止仍通过私有运行目录管理监听。启动时在目录锁内确认同一个 socket 持续拒绝连接，才恢复该路径；不会读写旧的 `.control.socket-owner`，也不把上次启动的设备号用于恢复。这一保护以 Safarier 监听器遵守目录锁为前提。
+
 ### 单独查询或申请 AppleEvents 授权
+
+DSH SFA 插件从 `0.3.1` 起支持 `{"operation":"authorize"}`。仅在用户明确要求时调用，对应原生 `sfa authorize --request`；回执放在 `authorization` 字段，不会建立连接。用户处理 macOS 提示后，用 `capabilities` 核对实际控制链路再尝试 `connect`。
+
+`connect` / `capabilities` 只检查已核验目标的 Apple Events 权限，不触发弹窗。`CONSENT_REQUIRED` 表示系统要求用户同意，请走下方显式授权流程；`APPLE_EVENTS_NOT_PERMITTED` 表示系统未许可，请检查 macOS「隐私与安全性 → 自动化」。两种结果均发生在业务事件发送前，不会建立连接。普通路由、身份或权限检查超时不是授权结论。默认 runtime 无监听则是另一类问题，不会进入授权检查。
 
 在同一个实际执行宿主（例如 Copis/DSH）的子进程链中使用：
 
@@ -140,7 +146,7 @@ ctl observe --connection "$CONNECTION_UUID"
 ```
 
 `type` 的 `--text` 与 `--text-stdin` 二选一。先通过已支持的原生动作定位输入框；只输入用户授权内容。页面变化后用新截图判断结果，原生回执不等于业务效果成功。
-显式导航现有浏览器使用 `ctl navigate --connection "$CONNECTION_UUID" --url "$URL"`。浏览器接受请求后返回 `navigationSubmitted: true`、`effectVerified: false`，不等待页面加载完成、不确认搜索或业务效果。agent 通过 `observe` 自行确认页面。页面重定向、历史变化、加载失败不撤销已提交回执，也不作为关闭控制通道的理由。
+显式导航现有浏览器使用 `ctl navigate --connection "$CONNECTION_UUID" --url "$URL"`。正式版仅向已注册并连接的浏览器窗口提交 HTTP(S) URL，不开放后台测试页或本地文件 URL，也不改变点击和键盘输入策略。浏览器接受请求后返回 `navigationSubmitted: true`、`effectVerified: false`，不等待页面加载完成、不确认搜索或业务效果。agent 通过 `observe` 自行确认页面。页面重定向、历史变化、加载失败不撤销已提交回执，也不作为关闭控制通道的理由。
 普通原生输入返回 `sent: true`、`effectVerified: false`，表示事件已送出。已注册浏览器的 `click ... --wait-navigation` 和 `press ... --key Enter --wait-navigation` 保留命令兼容，只发送一次输入并返回投递事实，不再等待或断言导航发生。真实目标消失、系统调用或通信失败仍如实返回错误，不能据此自动重复动作。
 
 `press --key PageDown` / `PageUp` 向当前焦点发送原生向下/向上翻页键，名称区分大小写。先让需要滚动的正文区域获得焦点；实际是否滚动、滚动哪个容器由浏览器和页面处理，再用 `observe` 确认。两个按键不接受 `--shift` 或 `--wait-navigation`，不增加鼠标滚轮支持。
@@ -163,6 +169,28 @@ ctl observe --connection "$CONNECTION_UUID"
 ```
 
 `select-file` 不需要截图 `frame`。每个文件使用一个 `--path`，最多 20 个，网页必须允许多选才能一次传入多个文件。仅选择当前连接期间由此网页打开的文件选取面板；目录选择不支持。没有待选面板返回 `FILE_DIALOG_NOT_FOUND`，文件不可读或不是普通文件返回 `FILE_NOT_READABLE`；文件校验失败时保留面板，可修正路径后再次调用。回执 `filesSelected` 表示交给网页的文件数，`effectVerified: false` 表示不确认上传或发布结果，由 agent 通过 `observe` 判断。
+
+### 一次执行多条 SFA 命令
+
+本机运行 `sfa control batch --json-stdin < steps.json`；在 DSH tool 中直接传同一个 JSON 对象。两者都由同一个原生 CLI 进程顺序执行，每步沿用原有单命令的授权与会话检查。示例（以实际 UUID 替换 `PROFILE_UUID`，环境须已运行）：
+
+```json
+{
+  "operation": "batch",
+  "profile": "PROFILE_UUID",
+  "steps": [
+    { "operation": "connect" },
+    { "operation": "navigate", "url": "https://example.com", "waitMs": 1500 },
+    { "operation": "observe" },
+    { "operation": "state", "connection": "$last.connection" }
+  ]
+}
+```
+
+- **等待时间**：每步可选 `waitMs`，默认 0，范围 0–60000 毫秒。收到这一步回执后、执行下一步之前等待；最后一步不等待。它不确认页面加载或点击效果。单批 1–16 步，JSON 上限 64 KiB，配置等待总和上限 120000 毫秒。
+- **连接和截图引用**：可以用顶层 `connection` 复用已有连接，也可以由 `connect` 设置当前连接。`$last.connection`、`$last.frame` 仅引用紧邻上一条成功回执；`$last.frame` 只用于同一连接中紧跟 `observe` 的步骤。需 `frame` 的操作必须明确传入 UUID 或 `$last.frame`，不会猜测截图。
+- **结果与失败**：整批预检通过后才开始；回执中的 `steps` 包含每条已处理步骤的 `index`（从 0 开始）、`operation`、`waitMs` 和 `result`。失败时 `failedStep` 是首个失败索引，`failedSteps` 列出全部失败索引。默认 `stopOnError: true`；设为 `false` 也只会在明确拒绝后继续。结果不确定时一律停止，不重试或回滚。若进程被强制终止而未收到批量回执，不能假定前面的动作未执行。
+- **范围**：不支持嵌套、SSH 远程批处理、启停 daemon 或浏览器。显式 `authorize` 一批最多一次，且须由用户明确要求。不会自动释放会话；如需交回浏览器，可显式增加 `release`。
 
 ## 5. 释放控制，保留窗口
 

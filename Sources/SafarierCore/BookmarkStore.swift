@@ -18,7 +18,7 @@ public struct Bookmark: Codable, Equatable, Identifiable, Sendable {
     }
 }
 
-/// Per-profile bookmarks are user configuration, including for ephemeral profiles.
+/// Bookmarks are user configuration, including for ephemeral profiles.
 public final class BookmarkStore {
     public struct Snapshot: Codable, Equatable, Sendable {
         public let revision: UUID
@@ -40,12 +40,18 @@ public final class BookmarkStore {
     }
     private static let emptyRevision = UUID(uuidString: "00000000-0000-0000-0000-000000000000")!
     private let workspace: SafarierWorkspace
-    private let profileID: UUID
-    private var directory: URL { workspace.root.appendingPathComponent("bookmarks", isDirectory: true) }
-    private var dataURL: URL { directory.appendingPathComponent(profileID.uuidString + ".json") }
-    private var lockURL: URL { directory.appendingPathComponent(profileID.uuidString + ".lock") }
-    private var tombstoneURL: URL { directory.appendingPathComponent(profileID.uuidString + ".deleted") }
+    private let profileID: UUID?
+    private var directory: URL {
+        workspace.root.appendingPathComponent(profileID == nil ? "manager-browser-bookmarks" : "bookmarks", isDirectory: true)
+    }
+    private var storageName: String { profileID?.uuidString ?? "browser" }
+    private var dataURL: URL { directory.appendingPathComponent(storageName + ".json") }
+    private var lockURL: URL { directory.appendingPathComponent(storageName + ".lock") }
+    private var tombstoneURL: URL { directory.appendingPathComponent(storageName + ".deleted") }
     public init(workspace: SafarierWorkspace, profileID: UUID) { self.workspace = workspace; self.profileID = profileID }
+
+    /// The workspace's single Manager browser exists independently of any profile or browser settings record.
+    public init(managerBrowserIn workspace: SafarierWorkspace) { self.workspace = workspace; self.profileID = nil }
 
     private func locked<T>(_ body: () throws -> T) throws -> T {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
@@ -66,6 +72,7 @@ public final class BookmarkStore {
         return try body()
     }
     private func requireProfile() throws {
+        guard let profileID else { return }
         var st = stat()
         let markerExists = lstat(tombstoneURL.path, &st) == 0
         if !markerExists && errno != ENOENT { throw Error.unsafeStorage }
@@ -121,7 +128,8 @@ public final class BookmarkStore {
     /// The profile removal and bookmark cleanup share the same transaction lock.
     /// If cleanup fails after profile deletion, the error is propagated for reporting.
     public func deleteProfile<T>(_ remove: () throws -> T) throws -> T {
-        try locked {
+        guard profileID != nil else { throw Error.profileMissing }
+        return try locked {
             try requireProfile()
             let marker = open(tombstoneURL.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0o600)
             guard marker >= 0 else { throw Error.io }

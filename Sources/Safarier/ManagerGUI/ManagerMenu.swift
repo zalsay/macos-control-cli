@@ -134,9 +134,66 @@ final class ManagerMenu: NSObject, NSMenuItemValidation {
             if entry.command != .toggleSidebar { menuItem.target = self; menuItem.representedObject = entry.command.rawValue }
             menu.addItem(menuItem)
         }
+        main.insertItem(makeBrowserMenu(), at: 1)
         return main
     }
+
+    private func makeBrowserMenu() -> NSMenuItem {
+        let parent = NSMenuItem(title: "浏览器", action: nil, keyEquivalent: "")
+        let menu = NSMenu(title: parent.title)
+        parent.submenu = menu
+        for group in BrowserMenu.make(assignWindowsMenu: false).items.dropFirst() {
+            let submenu = NSMenu(title: group.title)
+            for original in group.submenu?.items ?? [] {
+                if original.isSeparatorItem {
+                    if submenu.items.last?.isSeparatorItem == false { submenu.addItem(.separator()) }
+                    continue
+                }
+                guard let action = original.action, let browserAction = embeddedAction(action) else { continue }
+                let item = original.copy() as! NSMenuItem
+                item.action = #selector(performBrowserCommand(_:))
+                item.target = self
+                item.representedObject = NSStringFromSelector(browserAction)
+                submenu.addItem(item)
+            }
+            if submenu.items.last?.isSeparatorItem == true { submenu.removeItem(at: submenu.items.count - 1) }
+            guard !submenu.items.isEmpty else { continue }
+            let heading = NSMenuItem(title: group.title, action: nil, keyEquivalent: "")
+            heading.submenu = submenu
+            menu.addItem(heading)
+        }
+        return parent
+    }
+
+    private func embeddedAction(_ action: Selector) -> Selector? {
+        switch action {
+        case #selector(NSWindow.toggleTabOverview(_:)): return #selector(BrowserWindowController.showTabOverview(_:))
+        case #selector(NSWindow.selectPreviousTab(_:)): return #selector(BrowserWindowController.previousEmbeddedTab(_:))
+        case #selector(NSWindow.selectNextTab(_:)): return #selector(BrowserWindowController.nextEmbeddedTab(_:))
+        case #selector(BrowserActions.newWindow(_:)), #selector(BrowserActions.closeWindow(_:)),
+             #selector(BrowserActions.cycleWindowsForward(_:)), #selector(BrowserActions.cycleWindowsBackward(_:)):
+            return nil
+        default:
+            return class_getInstanceMethod(BrowserWindowController.self, action) == nil ? nil : action
+        }
+    }
+
+    private var browserCommandTarget: BrowserWindowController? {
+        guard let tab = model.activeBrowserTab, tab.presentationWindow?.isKeyWindow == true else { return nil }
+        return tab
+    }
+
+    @objc private func performBrowserCommand(_ item: NSMenuItem) {
+        guard let target = browserCommandTarget, let name = item.representedObject as? String else { return }
+        NSApp.sendAction(NSSelectorFromString(name), to: target, from: item)
+    }
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        if item.action == #selector(performBrowserCommand(_:)) {
+            guard let target = browserCommandTarget, let name = item.representedObject as? String else { return false }
+            let action = item.copy() as! NSMenuItem
+            action.action = NSSelectorFromString(name)
+            return target.validateMenuItem(action)
+        }
         if item.action == #selector(openJEVConfig(_:)) { return model.sheet == nil }
         if item.action == #selector(explicitExit(_:)) { return !explicitExitInFlight() }
         if let raw = item.representedObject as? String, let action = ManagerHostAction(rawValue: raw) {

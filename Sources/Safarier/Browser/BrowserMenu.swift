@@ -7,7 +7,7 @@ enum BrowserMenu {
     static let leftArrow = String(UnicodeScalar(NSLeftArrowFunctionKey)!)
     static let rightArrow = String(UnicodeScalar(NSRightArrowFunctionKey)!)
 
-    static func make() -> NSMenu {
+    static func make(assignWindowsMenu: Bool = true) -> NSMenu {
         let main = NSMenu()
 
         main.addItem(submenu("Safarier AI Browser", [
@@ -136,7 +136,7 @@ enum BrowserMenu {
         let windowItem = NSMenuItem(title: "窗口", action: nil, keyEquivalent: "")
         windowItem.submenu = windowMenu
         main.addItem(windowItem)
-        NSApp.windowsMenu = windowMenu
+        if assignWindowsMenu { NSApp.windowsMenu = windowMenu }
 
         return main
     }

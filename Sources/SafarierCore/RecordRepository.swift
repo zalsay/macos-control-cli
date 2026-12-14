@@ -95,3 +95,12 @@ public extension RecordRepository where Record == ProxySettings {
         ))
     }
 }
+
+public extension RecordRepository where Record == CustomBrowserPage {
+    /// 文件位于 `directory/custom-pages.json`。
+    static func customPages(in directory: URL) -> RecordRepository<CustomBrowserPage> {
+        RecordRepository(store: JSONDocumentStore<CustomBrowserPage>(
+            fileURL: directory.appendingPathComponent("custom-pages.json")
+        ))
+    }
+}

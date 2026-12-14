@@ -5,8 +5,7 @@ import SafarierCore
 /// Chrome 风格的网页书签气泡弹窗视图 (Bookmark Bubble Popover)
 /// 针对当前网页提供：星标添加确认、名称/网址编辑、一键移除，并提供全部书签快速检索与直达导航。
 struct BrowserBookmarkBubbleView: View {
-    let workspace: SafarierWorkspace
-    let profileID: UUID
+    let store: BookmarkStore
     let currentURL: URL?
     let currentTitle: String
     let onNavigate: (URL) -> Void
@@ -22,8 +21,10 @@ struct BrowserBookmarkBubbleView: View {
     @State private var statusMessage: String?
     @State private var snapshotRevision: UUID?
 
-    private var store: BookmarkStore {
-        BookmarkStore(workspace: workspace, profileID: profileID)
+    private var heading: String {
+        guard let currentURL else { return "书签" }
+        if isExistingBookmark { return "修改书签" }
+        return allBookmarks.contains { normalize($0.url) == normalize(currentURL) } ? "已添加到书签" : "添加书签"
     }
 
     private var filteredBookmarks: [Bookmark] {
@@ -43,7 +44,7 @@ struct BrowserBookmarkBubbleView: View {
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(Color.yellow)
 
-                Text(currentURL != nil ? (isExistingBookmark ? "修改书签" : "已添加到书签") : "环境书签")
+                Text(heading)
                     .font(.system(size: 13.5, weight: .bold))
 
                 Spacer()
@@ -114,22 +115,15 @@ struct BrowserBookmarkBubbleView: View {
 
                         Spacer()
 
-                        Button {
+                        LiquidGlassButton(
+                            title: "完成",
+                            systemImage: nil,
+                            variant: .prominent,
+                            size: .mini
+                        ) {
                             saveCurrent()
-                            onClose()
-                        } label: {
-                            Text("完成")
-                                .font(.system(size: 11.5, weight: .semibold))
-                                .foregroundStyle(MetallicTheme.darkText)
-                                .padding(.horizontal, 14)
-                                .padding(.vertical, 4.5)
-                                .background(
-                                    Capsule()
-                                        .fill(MetallicTheme.prominentGradient)
-                                        .overlay(Capsule().strokeBorder(MetallicTheme.metallicRimBorder, lineWidth: 0.7))
-                                )
                         }
-                        .buttonStyle(.plain)
+                        .disabled(snapshotRevision == nil)
                     }
                 }
                 .padding(10)
@@ -288,8 +282,11 @@ struct BrowserBookmarkBubbleView: View {
     }
 
     private func saveCurrent() {
-        guard let url = URL(string: urlString.trimmingCharacters(in: .whitespacesAndNewlines)),
-              let revision = snapshotRevision else { return }
+        guard let revision = snapshotRevision else { return }
+        guard let url = URL(string: urlString.trimmingCharacters(in: .whitespacesAndNewlines)) else {
+            statusMessage = BookmarkStore.Error.invalidBookmark.localizedDescription
+            return
+        }
         do {
             let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? (url.host ?? "网页") : title
             let item = try Bookmark(title: cleanTitle, url: url)
@@ -306,6 +303,7 @@ struct BrowserBookmarkBubbleView: View {
             snapshotRevision = updated.revision
             allBookmarks = updated.items
             onStateChanged()
+            onClose()
         } catch {
             statusMessage = error.localizedDescription
         }
