@@ -161,7 +161,7 @@ test('covers the browser control and read-only diagnostic command surface', asyn
   assert.deepEqual([...t.parameters.properties.operation.enum].sort(), [
     'authorize', 'back', 'batch', 'cancel', 'capabilities', 'click', 'click-target', 'connect', 'disconnect',
     'mouseDown', 'mouseUp', 'move', 'navigate', 'observe', 'press', 'release',
-    'select-file', 'state', 'status', 'type',
+    'scroll', 'select-file', 'state', 'status', 'type',
   ].sort())
   const { calls, call } = fixture(() => reply(success()))
   for (const operation of ['status', 'capabilities']) {
@@ -172,6 +172,7 @@ test('covers the browser control and read-only diagnostic command surface', asyn
     ['cancel', {}, []],
     ['disconnect', {}, []],
     ['back', { frame }, ['--frame', frame]],
+    ['scroll', { frame, x: 100, y: 60, deltaY: -160 }, ['--frame', frame, '--x', '100', '--y', '60', '--delta-y', '-160']],
     ...['move', 'mouseDown', 'mouseUp'].map(op => [op, { frame, x: 5.5, y: 0 }, ['--frame', frame, '--x', '5.5', '--y', '0']]),
     ['click', { frame, x: 1, y: 2, count: 2 }, ['--frame', frame, '--x', '1', '--y', '2', '--count', '2']],
     ['click', { frame, x: 1, y: 2, waitNavigation: true }, ['--frame', frame, '--x', '1', '--y', '2', '--wait-navigation']],
@@ -183,6 +184,15 @@ test('covers the browser control and read-only diagnostic command surface', asyn
     assert.deepEqual(await call(session(op, input)), success())
     assert.deepEqual(calls.at(-1)[0], ['control', op, '--connection', connection, ...argv])
   }
+})
+
+test('scroll requires coordinates, frame and signed vertical delta', async () => {
+  const { calls, call } = fixture(() => reply(success()))
+  for (const invalid of [{ frame, x: 1, y: 2 }, { frame, x: 1, deltaY: -100 },
+    { x: 1, y: 2, deltaY: -100 }, { frame, x: 1, y: 2, deltaY: 1.5 }]) {
+    assert.deepEqual(await call(session('scroll', invalid)), { status: 'error', error: 'INVALID_REQUEST' })
+  }
+  assert.equal(calls.length, 0)
 })
 
 test('select-file forwards one or more absolute Mac paths as literal repeated arguments', async () => {

@@ -9,7 +9,7 @@ const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
 const uuid = v => typeof v === 'string' && UUID.test(v)
 const fail = error => ({ status: 'error', error })
 const coordinates = ['frame', 'x', 'y']
-const coordinateOps = ['move', 'mouseDown', 'mouseUp', 'click']
+const coordinateOps = ['move', 'mouseDown', 'mouseUp', 'click', 'scroll']
 const diagnostics = ['status', 'capabilities']
 const authorizationErrors = Object.freeze({
   consent_required: 'CONSENT_REQUIRED',
@@ -22,6 +22,7 @@ const operations = {
   state: [], observe: [], navigate: ['url'], 'click-target': ['target'],
   'select-file': ['paths'], move: coordinates, mouseDown: coordinates, mouseUp: coordinates,
   click: [...coordinates, 'count', 'waitNavigation'],
+  scroll: [...coordinates, 'deltaY'],
   press: ['frame', 'key', 'shift', 'waitNavigation'], back: ['frame'], type: ['frame', 'text'],
 }
 
@@ -65,6 +66,10 @@ function operationArgs(args) {
   if (op === 'click' && count !== undefined) {
     if (!Number.isSafeInteger(count)) return null
     argv.push('--count', String(count))
+  }
+  if (op === 'scroll') {
+    if (!Number.isSafeInteger(args.deltaY)) return null
+    argv.push('--delta-y', String(args.deltaY))
   }
   if (op === 'press') {
     if (!argvValue(key)) return null
@@ -161,6 +166,7 @@ const commandFields = {
   x: { type: 'number' }, y: { type: 'number' }, key: { type: 'string' }, text: { type: 'string' },
   paths: { type: 'array', items: { type: 'string' }, description: 'For select-file: 1–20 absolute paths on the Mac' },
   count: { type: 'integer', description: 'Optional click count (1 or 2)' },
+  deltaY: { type: 'integer', description: 'Vertical scroll in pixels at x,y. Negative scrolls down, positive up. Use 1–1000 in magnitude.' },
   shift: { type: 'boolean', description: 'For press: hold Shift with a supported key' },
   waitNavigation: { type: 'boolean', description: 'Compatibility flag for a single click or Enter; does not verify navigation' },
 }

@@ -68,6 +68,7 @@ public enum ControlProtocol {
         case .mouseDown(let c,let f,let x,let y): name = "mouseDown"; point(c,f,x,y)
         case .mouseUp(let c,let f,let x,let y): name = "mouseUp"; point(c,f,x,y)
         case .click(let c,let f,let x,let y,let n): name = "click"; point(c,f,x,y); params["count"] = n
+        case .scroll(let c,let f,let x,let y,let delta): name = "scroll"; point(c,f,x,y); params["deltaY"] = delta
         case .type(let c,let f,let text): name = "type"; pair(c,f); params["text"] = text
         case .press(let c,let f,let key,let shift): name = "press"; pair(c,f); params["key"] = key.rawValue; params["shift"] = shift
         case .pressEnterAndWait(let c,let f): name = "pressEnterAndWait"; pair(c,f)
@@ -92,6 +93,7 @@ public enum ControlProtocol {
         case "navigate": expected = ["connection","url"]
         case "move", "mouseDown", "mouseUp": expected = ["connection","frame","x","y"]
         case "click": expected = ["connection","frame","x","y","count"]
+        case "scroll": expected = ["connection","frame","x","y","deltaY"]
         case "type": expected = ["connection","frame","text"]
         case "press": expected = ["connection","frame","key","shift"]
         case "pressEnterAndWait": expected = ["connection","frame"]
@@ -124,11 +126,11 @@ public enum ControlProtocol {
                 if n.boolValue { args.append("--shift") }; continue
             }
             let valueString: String
-            if ["x","y","count"].contains(key) {
+            if ["x","y","count","deltaY"].contains(key) {
                 guard let n = value as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(), n.doubleValue.isFinite else { throw ControlError.invalidRequest }
                 valueString = n.stringValue
             } else { guard let s = value as? String else { throw ControlError.invalidRequest }; valueString = s }
-            args.append("--" + key); args.append(valueString)
+            args.append(key == "deltaY" ? "--delta-y" : "--" + key); args.append(valueString)
         }
         let parsed = try ControlCLIParser.parse(args)
         return ControlRequest(requestID:id,operation:parsed.operation)

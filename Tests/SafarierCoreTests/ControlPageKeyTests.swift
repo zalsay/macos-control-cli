@@ -2,6 +2,22 @@ import XCTest
 @testable import SafarierCore
 
 final class ControlPageKeyTests: XCTestCase {
+    func testScrollRequiresFrameAndBoundedVerticalDelta() throws {
+        let c = UUID(), f = UUID()
+        let args = ["scroll", "--connection", c.uuidString, "--x", "40", "--y", "20"]
+        XCTAssertThrowsError(try ControlCLIParser.parse(args + ["--delta-y", "-160"]))
+        let framed = args + ["--frame", f.uuidString, "--delta-y"]
+        for delta in ["-1001", "0", "0.5", "nan", "1001"] {
+            XCTAssertThrowsError(try ControlCLIParser.parse(framed + [delta]))
+        }
+        for delta in [-1000, 160, 1000] {
+            let op = try ControlCLIParser.parse(framed + [String(delta)]).operation
+            let request = ControlRequest(requestID: UUID(), operation: op)
+            XCTAssertEqual(try ControlProtocol.decodeRequest(ControlProtocol.encodeRequest(request)), request)
+            XCTAssertEqual(NavigationDiagnostic.category(op), "scroll")
+        }
+    }
+
     func testPageKeysRoundTripThroughCLIAndBothProtocols() throws {
         for name in ["PageUp", "PageDown"] {
             let connection = UUID(), frame = UUID()

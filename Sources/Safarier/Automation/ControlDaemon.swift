@@ -209,7 +209,7 @@ final class ControlBroker {
              (.navigate, .navigationSubmitted), (.navigate, .navigationFinished), (.navigateByInput, .navigationFinished),
              (.navigateByInput, .navigationSubmitted), (.navigateByInput, .nativeDelivered),
              (.move, .nativeDelivered), (.mouseDown, .nativeDelivered), (.mouseUp, .nativeDelivered),
-             (.click, .nativeDelivered), (.insertText, .nativeDelivered), (.key, .nativeDelivered),
+             (.click, .nativeDelivered), (.scroll, .nativeDelivered), (.insertText, .nativeDelivered), (.key, .nativeDelivered),
              (.cancel, .sessionClosed), (.closeSession, .sessionClosed): return true
         case let (.selectFiles(paths), .filesSelected(count)): return count == paths.count
         case (.releaseControl, .controlReleased): return true
@@ -331,7 +331,7 @@ final class ControlBroker {
         switch request.operation {
         case let .state(c), let .observe(c), let .clickTarget(c, _), let .selectFile(c, _), let .cancel(c), let .disconnect(c), let .release(c), let .navigate(c, _),
              let .move(c, _, _, _), let .mouseDown(c, _, _, _), let .mouseUp(c, _, _, _),
-             let .click(c, _, _, _, _), let .type(c, _, _), let .press(c, _, _, _),
+             let .click(c, _, _, _, _), let .scroll(c, _, _, _, _), let .type(c, _, _), let .press(c, _, _, _),
              let .pressEnterAndWait(c, _), let .clickAndWait(c, _, _, _): connection = c
         default: return response(request, "INVALID_REQUEST")
         }
@@ -395,6 +395,9 @@ final class ControlBroker {
             case let .mouseDown(_, frame, x, y): action = .mouseDown(point: try point(x, y, frame: frame, session: session), viewVersion: session.viewport.viewVersion)
             case let .mouseUp(_, frame, x, y): action = .mouseUp(point: try point(x, y, frame: frame, session: session), viewVersion: session.viewport.viewVersion)
             case let .click(_, frame, x, y, count): action = .click(point: try point(x, y, frame: frame, session: session), viewVersion: session.viewport.viewVersion, count: count)
+            case let .scroll(_, frame, x, y, delta):
+                action = .scroll(point: try point(x, y, frame: frame, session: session),
+                                 viewVersion: session.viewport.viewVersion, deltaX: 0, deltaY: Double(delta))
             case let .type(_, frame, text): guard session.frameViewport(frame) != nil else { throw ControlRuntime.Failure.unsafe }; action = .insertText(text)
             case let .press(_, frame, key, shift): guard session.frameViewport(frame) != nil else { throw ControlRuntime.Failure.unsafe }; action = .key(name: key, shift: shift)
             case let .pressEnterAndWait(_, frame): guard session.frameViewport(frame) != nil else { throw ControlRuntime.Failure.unsafe }; action = .navigateByInput(input: .enter, viewVersion: session.viewport.viewVersion)

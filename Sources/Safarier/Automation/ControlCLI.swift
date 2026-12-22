@@ -53,6 +53,7 @@ enum ControlCLI {
       navigate --connection CONNECTION_UUID --url ABSOLUTE_URL
       move|mouseDown|mouseUp --connection CONNECTION_UUID --frame FRAME_UUID --x PIXEL_X --y PIXEL_Y
       click --connection CONNECTION_UUID --frame FRAME_UUID --x PIXEL_X --y PIXEL_Y [--count 1|2] [--wait-navigation]
+      scroll --connection CONNECTION_UUID --frame FRAME_UUID --x PIXEL_X --y PIXEL_Y --delta-y SIGNED_PIXELS
       click-target --connection CONNECTION_UUID --target TEXT
       select-file --connection CONNECTION_UUID --path ABSOLUTE_FILE [--path ABSOLUTE_FILE ...]
       type --connection CONNECTION_UUID --frame FRAME_UUID (--text TEXT | --text-stdin)
@@ -76,7 +77,8 @@ enum ControlCLI {
     PageUp and PageDown send native page keys to the focused content; use observe to confirm scrolling.
     Supported keys: Backspace, Delete, Enter, Tab, Escape, Left, Right, Up, Down, Home, End, PageUp, PageDown.
     PageUp/PageDown do not accept --shift or --wait-navigation.
-    Wheel is unavailable. Registered control remains connected until release or a real connection failure;
+    scroll sends one vertical wheel event at the specified point. Use -1 to -1000 for down or 1 to 1000 for up.
+    Registered control remains connected until release or a real connection failure;
     request IDs remain recorded to prevent duplicate execution.
     Host authorization requests are local-only and require an existing profile Host runtime. The request
     returns pending immediately; authorization-status only reads that request's receipt and never retries.

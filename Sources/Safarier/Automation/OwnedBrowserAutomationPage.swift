@@ -513,6 +513,18 @@ final class OwnedBrowserAutomationPage: RunnerAutomationPage {
         return AutomationState(target: identity, url: webView.url, loading: webView.isLoading, sessionState: sessionState, viewVersion: version)
     }
 
+    private func performAgentInput(_ input: NativePageInput, action: AutomationAction,
+                                   viewVersion: UInt64) async throws -> AutomationResult {
+        #if SAFARIER_BOUND_LOCAL_CANDIDATE
+        if let session {
+            return try await session.withAgentInput {
+                try await input.perform(action, viewVersion: viewVersion)
+            }
+        }
+        #endif
+        return try await input.perform(action, viewVersion: viewVersion)
+    }
+
     func perform(_ action: AutomationAction, expectedViewport: AutomationViewport) async throws -> AutomationResult {
         #if SAFARIER_BOUND_LOCAL_CANDIDATE
         if registeredGeneration != nil {
@@ -538,9 +550,9 @@ final class OwnedBrowserAutomationPage: RunnerAutomationPage {
                 case .enter: nativeAction = .key(name: .enter, shift: false)
                 case .click(let point): nativeAction = .click(point: point, viewVersion: version, count: 1)
                 }
-                return try await input.perform(nativeAction, viewVersion: version)
+                return try await performAgentInput(input, action: nativeAction, viewVersion: version)
             default:
-                let delivered = try await input.perform(action, viewVersion: version)
+                let delivered = try await performAgentInput(input, action: action, viewVersion: version)
                 switch action {
                 case .mouseDown: boundPointerHeld = true
                 case .mouseUp: boundPointerHeld = false
@@ -605,7 +617,7 @@ final class OwnedBrowserAutomationPage: RunnerAutomationPage {
         let currentEpoch = epoch
         if case .click = action { ordinaryClickActive = true }
         defer { ordinaryClickActive = false }
-        let result = try await input.perform(action, viewVersion: expectedViewport.viewVersion)
+        let result = try await performAgentInput(input, action: action, viewVersion: expectedViewport.viewVersion)
         #if SAFARIER_BOUND_LOCAL_CANDIDATE
         if boundContext != nil {
             switch action {
@@ -726,7 +738,7 @@ final class OwnedBrowserAutomationPage: RunnerAutomationPage {
             if epoch != currentEpoch && version > viewport.viewVersion { throw AutomationDocumentChanged.stale }
             throw error
         }
-        let delivered = try await input.perform(action, viewVersion: viewport.viewVersion)
+        let delivered = try await performAgentInput(input, action: action, viewVersion: viewport.viewVersion)
         do {
             try await validateFormContext(context: context, input: input, webView: webView, viewport: viewport, epoch: currentEpoch, deadline: deadline)
         } catch {
@@ -832,7 +844,7 @@ final class OwnedBrowserAutomationPage: RunnerAutomationPage {
             diagnosticPhase = "native"
             try await validateFormContext(context: context, input: input, webView: webView, viewport: expectedViewport, epoch: currentEpoch, deadline: deadline)
             if needsTextResponder { try requireTextResponder(webView) }
-            let result = try await input.perform(action, viewVersion: expectedViewport.viewVersion)
+            let result = try await performAgentInput(input, action: action, viewVersion: expectedViewport.viewVersion)
             diagnosticPhase = "post-read"
             try checkFormLocal(context: context, input: input, webView: webView, viewport: expectedViewport, epoch: currentEpoch, deadline: deadline)
             try await validateFormContext(context: context, input: input, webView: webView, viewport: expectedViewport, epoch: currentEpoch, deadline: deadline)
@@ -979,7 +991,7 @@ final class OwnedBrowserAutomationPage: RunnerAutomationPage {
                 }
                 fputs("NAV_DIAG phase=nativeDispatch\n", stderr)
                 _ = try await withTaskCancellationHandler(operation: {
-                    try await oldInput.perform(nativeAction, viewVersion: oldVersion)
+                    try await performAgentInput(oldInput, action: nativeAction, viewVersion: oldVersion)
                 }, onCancel: { [weak self] in
                     Task { @MainActor [weak self] in self?.block(.unknown) }
                 })

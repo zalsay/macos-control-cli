@@ -16,6 +16,7 @@ final class BrowserSession: NSObject, ObservableObject, NSApplicationDelegate, B
     private var boundCleanupUnconfirmed = false
     private var manualHandoffPending = false
     private var registeredControl: (generation: UUID, controller: BrowserWindowController, state: BrowserWindowController.RegisteredWindowState, monitor: RegisteredTabMonitor?)?
+    private var agentInputDispatchDepth = 0
     #endif
     let profile: Profile
     let workspace: SafarierWorkspace?
@@ -45,6 +46,9 @@ final class BrowserSession: NSObject, ObservableObject, NSApplicationDelegate, B
     /// 最近关闭的标签的网址（最新的在最后），⇧⌘T 依次恢复。
     private(set) var closedTabURLs: [URL] = []
     static let closedTabLimit = 20
+    /// SFA 控制期间，单个浏览器环境允许 Agent 持有的页面总数。
+    /// 人工交互仍使用不受限制的 `openTab` / `openWindow` 路径。
+    static let agentTabLimit = 6
 
     /// 和管理器里环境头像一样的配色（按 id 固定），方便认出窗口属于哪个环境。
     private static let palette: [NSColor] = [.systemBlue, .systemPurple, .systemPink, .systemOrange, .systemTeal, .systemGreen, .systemIndigo, .systemMint, .systemBrown]
@@ -126,6 +130,7 @@ final class BrowserSession: NSObject, ObservableObject, NSApplicationDelegate, B
     }
 
     #if SAFARIER_BOUND_LOCAL_CANDIDATE
+    private(set) var isRegisteredInteractive = false
     private weak var registeredInitialController: BrowserWindowController?
     private var registeredLaunchFinished = false
     private var registeredInitialPresentationAttempted = false
@@ -159,6 +164,7 @@ final class BrowserSession: NSObject, ObservableObject, NSApplicationDelegate, B
 
     func startRegisteredInteractive(url: URL?) {
         guard executionPolicy == .interactive, controllers.isEmpty else { return }
+        isRegisteredInteractive = true
         if let tabSessionStore, profile.mode == .persistent,
            let saved = try? tabSessionStore.load(),
            saved.windows.contains(where: { !$0.tabs.isEmpty }) {
@@ -637,6 +643,14 @@ final class BrowserSession: NSObject, ObservableObject, NSApplicationDelegate, B
         return controller
     }
 
+    /// Agent 触发的窗口创建入口。限制覆盖标签和独立弹窗，但不改变人工入口。
+    @discardableResult
+    func openWindowForAutomation(url: URL?, configuration popupConfiguration: WKWebViewConfiguration? = nil,
+                                 contentSize: NSSize? = nil) -> BrowserWindowController? {
+        guard allowAutomationTabCreation() else { return nil }
+        return openWindow(url: url, configuration: popupConfiguration, contentSize: contentSize)
+    }
+
     /// 在 `host` 所在窗口里加一个标签。`background` 为 true 时不切过去（⌘点按链接）。
     @discardableResult
     func openTab(in host: BrowserWindowController?, attachTo: BrowserWindowController? = nil, url: URL?, configuration popupConfiguration: WKWebViewConfiguration? = nil, background: Bool = false) -> BrowserWindowController {
@@ -662,6 +676,37 @@ final class BrowserSession: NSObject, ObservableObject, NSApplicationDelegate, B
         show(controller, url: url, popup: popupConfiguration != nil, background: background)
         scheduleDebouncedSaveSessionState()
         return controller
+    }
+
+    /// Agent 触发的标签创建入口。达到上限时拒绝本次创建并通知现有自动化阻断通道。
+    @discardableResult
+    func openTabForAutomation(in host: BrowserWindowController?, attachTo: BrowserWindowController? = nil,
+                              url: URL?, configuration popupConfiguration: WKWebViewConfiguration? = nil,
+                              background: Bool = false) -> BrowserWindowController? {
+        guard allowAutomationTabCreation() else { return nil }
+        return openTab(in: host, attachTo: attachTo, url: url, configuration: popupConfiguration, background: background)
+    }
+
+    private var agentTabLimitActive: Bool {
+        #if SAFARIER_BOUND_LOCAL_CANDIDATE
+        return registeredControl != nil && agentInputDispatchDepth > 0
+        #else
+        return false
+        #endif
+    }
+
+    #if SAFARIER_BOUND_LOCAL_CANDIDATE
+    func withAgentInput<T>(_ operation: () async throws -> T) async rethrows -> T {
+        agentInputDispatchDepth += 1
+        defer { agentInputDispatchDepth -= 1 }
+        return try await operation()
+    }
+    #endif
+
+    private func allowAutomationTabCreation() -> Bool {
+        guard agentTabLimitActive, controllers.count >= Self.agentTabLimit else { return true }
+        onAutomationUIBlocked?(.openTab)
+        return false
     }
 
     /// 网页打开的视图（window.open、target=_blank、右键「在新标签页 / 新窗口中打开」）由 WebKit 自己载入：

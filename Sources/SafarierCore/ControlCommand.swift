@@ -16,6 +16,7 @@ public enum ControlOperation: Equatable, Sendable, CustomStringConvertible, Cust
     case mouseDown(connection: UUID, frame: UUID, x: Double, y: Double)
     case mouseUp(connection: UUID, frame: UUID, x: Double, y: Double)
     case click(connection: UUID, frame: UUID, x: Double, y: Double, count: Int)
+    case scroll(connection: UUID, frame: UUID, x: Double, y: Double, deltaY: Int32)
     case type(connection: UUID, frame: UUID, text: String), typeFromStdin(connection: UUID, frame: UUID)
     case press(connection: UUID, frame: UUID, key: AutomationKey, shift: Bool)
     case pressEnterAndWait(connection: UUID, frame: UUID)
@@ -34,7 +35,7 @@ public enum ControlCLIParser {
         var args = arguments
         if args.first == "control" { args.removeFirst() }
         var globals: [String: String] = [:], rest: [String] = []
-        let valuedOptions: Set<String> = ["--profile", "--connection", "--frame", "--url", "--x", "--y", "--count", "--text", "--key", "--target", "--path", "--request"]
+        let valuedOptions: Set<String> = ["--profile", "--connection", "--frame", "--url", "--x", "--y", "--delta-y", "--count", "--text", "--key", "--target", "--path", "--request"]
         var i = 0
         while i < args.count {
             let item = args[i]
@@ -112,6 +113,12 @@ public enum ControlCLIParser {
             if command == "click", values["--count"] != nil { try require(keys.union(["--count"]), flags: waitFlags) } else { try require(keys, flags: waitFlags) }
             let c = try uuid("--connection"), f = try uuid("--frame"), x = try number("--x"), y = try number("--y")
             switch command { case "move": op = .move(connection:c,frame:f,x:x,y:y); case "mouseDown": op = .mouseDown(connection:c,frame:f,x:x,y:y); case "mouseUp": op = .mouseUp(connection:c,frame:f,x:x,y:y); default: let count = values["--count"].flatMap(Int.init) ?? (values["--count"] == nil ? 1 : 0); guard count == 1 || count == 2 else { throw ControlError.invalidRequest }; if flags.contains("--wait-navigation") { guard count == 1 else { throw ControlError.invalidRequest }; op = .clickAndWait(connection:c,frame:f,x:x,y:y) } else { op = .click(connection:c,frame:f,x:x,y:y,count:count) } }
+        case "scroll":
+            try require(["--connection", "--frame", "--x", "--y", "--delta-y"])
+            guard let raw = values["--delta-y"], let delta = Int32(raw), delta != 0,
+                  NativeInputPreflight.scrollDelta(x: 0, y: Double(delta)) != nil else { throw ControlError.invalidRequest }
+            op = .scroll(connection: try uuid("--connection"), frame: try uuid("--frame"),
+                         x: try number("--x"), y: try number("--y"), deltaY: delta)
         case "type":
             if flags.contains("--text-stdin") { try require(["--connection","--frame"], flags:["--text-stdin"]); op = .typeFromStdin(connection:try uuid("--connection"),frame:try uuid("--frame")) }
             else { try require(["--connection","--frame","--text"]); guard let text = values["--text"], text.utf8.count <= AutomationLimits.textBytes else { throw ControlError.invalidRequest }; op = .type(connection:try uuid("--connection"),frame:try uuid("--frame"),text:text) }

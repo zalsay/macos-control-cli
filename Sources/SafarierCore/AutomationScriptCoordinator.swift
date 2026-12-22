@@ -35,6 +35,7 @@ public enum NavigationDiagnostic {
         case .move: return "move"
         case .mouseDown: return "mouseDown"
         case .mouseUp: return "mouseUp"
+        case .scroll: return "scroll"
         case .press: return "press"
         case .release: return "release"
         case .disconnect: return "close"

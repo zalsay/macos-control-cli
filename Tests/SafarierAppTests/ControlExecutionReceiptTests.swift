@@ -22,7 +22,7 @@ import SafarierCore
             case .openSession: result = .sessionOpened(sessionID: String(repeating: "A", count: 43), target: self.target, viewport: self.viewport)
             case .screenshot: result = .snapshotWritten(path: "/fixture", viewport: self.viewport)
             case .navigate: result = .navigationSubmitted(viewVersion: self.version)
-            case .click, .insertText, .navigateByInput:
+            case .click, .insertText, .navigateByInput, .scroll:
                 result = .nativeDelivered(sequence: 7, buttons: 0, viewVersion: self.version)
             default: throw AutomationError(code: .invalidRequest)
             }
@@ -53,6 +53,24 @@ import SafarierCore
         guard case let .click(point, _, _) = f.calls.last?.action else { return XCTFail("Expected one native click") }
         XCTAssertEqual(point.x, 30); XCTAssertEqual(point.y, 20)
         XCTAssertNil(f.calls.last?.expectedViewVersion)
+    }
+
+    func testScrollScalesPointOnceAndRejectsUnknownFrame() async throws {
+        let f = Fixture(), c = try await f.connect()
+        let observation = try await f.send(.observe(connection: c))
+        let frame = try XCTUnwrap(observation.frame)
+        let before = f.calls.count
+        let invalid = try await f.send(.scroll(connection: c, frame: UUID(), x: 60, y: 40, deltaY: -160))
+        XCTAssertEqual(invalid.error, "INVALID_FRAME")
+        XCTAssertEqual(f.calls.count, before)
+        let operation = ControlOperation.scroll(connection: c, frame: frame, x: 60, y: 40, deltaY: -160)
+        let id = UUID()
+        let sent = try await f.send(operation, id: id)
+        XCTAssertEqual(sent.sent, true)
+        XCTAssertEqual(sent.effectVerified, false)
+        _ = try await f.send(operation, id: id)
+        XCTAssertEqual(f.calls.count, before + 1)
+        XCTAssertEqual(f.calls.last?.action, .scroll(point: ViewportPoint(x: 30, y: 20), viewVersion: 1, deltaX: 0, deltaY: -160))
     }
 
     func testWaitNavigationCompatibilityReportsInputWithoutClaimingNavigation() async throws {

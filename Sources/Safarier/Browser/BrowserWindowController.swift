@@ -396,6 +396,11 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
     #endif
     /// ⇧⌘H 回到起始页（环境没设起始网址时）：载入 about:blank 并显示起始页，直到导航到别的网址。
     private var showingHome = false
+
+    private func loadBlankDocument() {
+        webView.load(URLRequest(url: URL(string: "about:blank")!))
+    }
+
     #if SAFARIER_BOUND_LOCAL_CANDIDATE
     private var registeredInitialBlank = false
 
@@ -403,7 +408,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         guard let url, url.absoluteString != "about:blank" else {
             registeredInitialBlank = true
             targetURL = nil
-            webView.load(URLRequest(url: URL(string: "about:blank")!))
+            loadBlankDocument()
             return
         }
         load(url)
@@ -664,6 +669,13 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         } else {
             cancelPageRetry()
             targetURL = nil
+            #if SAFARIER_BOUND_LOCAL_CANDIDATE
+            // 恢复或新建的起始页也需要 WebKit 文档，才能收到 SFA 的后台活动就绪回调。
+            if session.isRegisteredInteractive {
+                showingHome = true
+                loadBlankDocument()
+            }
+            #endif
             updateState()
             wantsAddressFocus = true
             if presentationWindow?.isKeyWindow == true { focusAddressIfWanted() }
@@ -901,7 +913,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
         } else {
             failedURL = nil
             showingHome = true
-            webView.load(URLRequest(url: URL(string: "about:blank")!))
+            loadBlankDocument()
             updateState()
         }
     }
@@ -1685,12 +1697,12 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
                 width: CGFloat(windowFeatures.width?.doubleValue ?? Double(window.contentLayoutRect.width)),
                 height: CGFloat(windowFeatures.height?.doubleValue ?? Double(window.contentLayoutRect.height))
             )
-            return session.openWindow(url: nil, configuration: configuration, contentSize: size).webView
+            return session.openWindowForAutomation(url: nil, configuration: configuration, contentSize: size)?.webView
         }
         // ⌘点按 / 中键点按 target=_blank 链接也走这里：开在后台（加 ⇧ 切过去），和普通链接一致。
         let flags = navigationAction.modifierFlags
         let background = forcedBackground || ((flags.contains(.command) || navigationAction.buttonNumber == 2) && !flags.contains(.shift))
-        return session.openTab(in: self, url: nil, configuration: configuration, background: background).webView
+        return session.openTabForAutomation(in: self, url: nil, configuration: configuration, background: background)?.webView
     }
 
     func webViewDidClose(_ webView: WKWebView) {
@@ -1873,7 +1885,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
                     traceRegisteredPolicy("policy.cancel.openTab", action: navigationAction)
                     #endif
                     decisionHandler(.cancel)
-                    session.openTab(in: self, url: url, background: background)
+                    _ = session.openTabForAutomation(in: self, url: url, background: background)
                     return
                 }
             case .download:

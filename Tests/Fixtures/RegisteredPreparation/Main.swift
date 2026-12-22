@@ -92,14 +92,45 @@ import SafarierCore
         for address in ["file:///tmp/fixture", "safarier:fixture"] {
             await expectPolicyDenial(.navigate(url: URL(string: address)!), in: registered)
         }
-        await expectPolicyDenial(.navigateByInput, in: registered)
-        await expectPolicyDenial(.insertText("arbitrary page input"), in: registered)
-        print("PASS release registered navigation: HTTP(S) dispatched; background, non-web URLs and general input denied")
+        let point = ViewportPoint(x: 185, y: 496)
+        let pageInputs: [AutomationAction] = [
+            .click(point: point, viewVersion: 1, count: 1),
+            .click(point: point, viewVersion: 1, count: 2),
+            .navigateByInput(input: .click(point: point), viewVersion: 1),
+            .navigateByInput(input: .enter, viewVersion: 1),
+            .scroll(point: point, viewVersion: 1, deltaX: 0, deltaY: -160),
+            .insertText("你好，请问有 2 件装吗？"),
+            .insertText("arbitrary page input")
+        ]
+        for action in pageInputs {
+            guard case .success(.state) = await registered.handle(AutomationRequest(action: action)) else {
+                fatalError("registered page input rejected outside the fixture form")
+            }
+            await expectPolicyDenial(action, in: background)
+        }
+        for key in AutomationKey.allCases {
+            let shifts = [.tab, .left, .right, .up, .down, .home, .end].contains(key) ? [false, true] : [false]
+            for shift in shifts {
+                let action = AutomationAction.key(name: key, shift: shift)
+                guard case .success(.state) = await registered.handle(AutomationRequest(action: action)) else {
+                    fatalError("registered key rejected: \(key) shift=\(shift)")
+                }
+                if !shift && [.backspace, .left, .right].contains(key) {
+                    guard case .success(.state) = await background.handle(AutomationRequest(action: action)) else {
+                        fatalError("fixture key rejected")
+                    }
+                } else {
+                    await expectPolicyDenial(action, in: background)
+                }
+            }
+        }
+        await expectPolicyDenial(.unsupported, in: registered)
+        print("PASS registered navigation, clicks, typing, keys, Enter and scroll; background restrictions retained")
     }
 
     @MainActor private static func expectPolicyDenial(_ action: AutomationAction, in slot: BoundRunnerServiceSlot) async {
         guard case .failure(let error) = await slot.handle(AutomationRequest(action: action)), error.code == .uiPolicyUnavailable else {
-            fatalError("release slot dispatched an action outside registered web navigation")
+            fatalError("release slot dispatched a restricted action")
         }
     }
 }

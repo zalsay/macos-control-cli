@@ -72,6 +72,8 @@ final class BoundRunnerServiceSlot {
         switch request.action {
         case .selectFiles:
             guard registeredSession != nil else { return .failure(AutomationError(code: .fileDialogUnsupported)) }
+        case .scroll:
+            guard registeredSession != nil else { return .failure(AutomationError(code: .uiPolicyUnavailable)) }
         #if SAFARIER_INTERNAL_TEST_APP
         case .capabilities, .openSession, .getState, .screenshot, .navigate, .navigateByInput, .move, .mouseDown, .mouseUp, .click, .insertText, .key, .cancel, .closeSession, .releaseControl, .commitControlRelease:
             break
@@ -83,14 +85,15 @@ final class BoundRunnerServiceSlot {
             guard registeredSession != nil, let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
                 return .failure(AutomationError(code: .uiPolicyUnavailable))
             }
+        case .navigateByInput:
+            guard registeredSession != nil else { return .failure(AutomationError(code: .uiPolicyUnavailable)) }
         case .click, .insertText, .key:
-            // This slot has no live held state: false is only for static shape
-            // filtering. The page independently checks actual held/focus/sequence.
+            // The live page checks the target, focus and pointer state itself.
+            // Only the background fixture has fixed controls, text and keys.
+            if registeredSession != nil { break }
             guard (try? BoundFixtureFormPolicy.validate(request.action, held: false)) != nil else {
                 return .failure(AutomationError(code: .uiPolicyUnavailable))
             }
-        case .navigateByInput:
-            return .failure(AutomationError(code: .uiPolicyUnavailable))
         #endif
         default:
             return .failure(AutomationError(code: .uiPolicyUnavailable))

@@ -157,6 +157,180 @@ struct EmbeddedBrowserToolbar: View {
     }
 }
 
+/// Chrome 风格页签轮廓：顶部凸圆角，底部向外展开的凹圆角（倒圆角）。
+struct ChromeTabShape: Shape {
+    var topRadius: CGFloat = 8
+    var bottomRadius: CGFloat = 8
+
+    func path(in rect: CGRect) -> Path {
+        guard rect.width > 0, rect.height > 0 else { return Path() }
+        let rB = max(0, min(bottomRadius, rect.width / 4, rect.height / 2))
+        let rT = max(0, min(topRadius, (rect.width - 2 * rB) / 2, rect.height - rB))
+        let minX = rect.minX, maxX = rect.maxX, minY = rect.minY, maxY = rect.maxY
+
+        var path = Path()
+        path.move(to: CGPoint(x: minX, y: maxY))
+        if rB > 0 {
+            path.addArc(
+                center: CGPoint(x: minX, y: maxY - rB),
+                radius: rB,
+                startAngle: .degrees(90),
+                endAngle: .degrees(0),
+                clockwise: true
+            )
+        }
+        path.addLine(to: CGPoint(x: minX + rB, y: minY + rT))
+        if rT > 0 {
+            path.addArc(
+                center: CGPoint(x: minX + rB + rT, y: minY + rT),
+                radius: rT,
+                startAngle: .degrees(180),
+                endAngle: .degrees(270),
+                clockwise: false
+            )
+        }
+        path.addLine(to: CGPoint(x: maxX - rB - rT, y: minY))
+        if rT > 0 {
+            path.addArc(
+                center: CGPoint(x: maxX - rB - rT, y: minY + rT),
+                radius: rT,
+                startAngle: .degrees(270),
+                endAngle: .degrees(0),
+                clockwise: false
+            )
+        }
+        path.addLine(to: CGPoint(x: maxX - rB, y: maxY - rB))
+        if rB > 0 {
+            path.addArc(
+                center: CGPoint(x: maxX, y: maxY - rB),
+                radius: rB,
+                startAngle: .degrees(180),
+                endAngle: .degrees(90),
+                clockwise: true
+            )
+        }
+        path.closeSubpath()
+        return path
+    }
+}
+
+struct EmbeddedBrowserTabScrollStrip<Selection: Hashable, Content: View>: View {
+    static var stripHeight: CGFloat { 34 }
+    static var topPadding: CGFloat { 5 }
+
+    let selection: Selection?
+    @ViewBuilder let content: () -> Content
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 0) {
+                    content()
+                }
+                .padding(.horizontal, 4)
+                .padding(.top, Self.topPadding)
+                .frame(height: Self.stripHeight, alignment: .bottom)
+            }
+            .scrollIndicators(.never)
+            .frame(height: Self.stripHeight)
+            .background(MetallicTheme.chromeBackground(for: colorScheme).opacity(colorScheme == .dark ? 0.45 : 0.65))
+            .onChange(of: selection) { _, target in
+                guard let target else { return }
+                if reduceMotion {
+                    proxy.scrollTo(target)
+                } else {
+                    withAnimation(.easeInOut(duration: 0.16)) {
+                        proxy.scrollTo(target)
+                    }
+                }
+            }
+        }
+    }
+}
+
+struct EmbeddedBrowserTabItem: View {
+    static var topRadius: CGFloat { 8 }
+    static var bottomRadius: CGFloat { 8 }
+    static var height: CGFloat { 29 }
+
+    let title: String
+    let icon: NSImage?
+    let isSelected: Bool
+    let onSelect: () -> Void
+    let onClose: () -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    @State private var isHovered = false
+    @State private var isCloseHovered = false
+
+    private var fillColor: Color {
+        if colorScheme == .dark {
+            let ink = MetallicTheme.brushedSilver
+            if isSelected {
+                return ink.opacity(contrast == .increased ? 0.25 : 0.16)
+            }
+            return ink.opacity(isHovered ? 0.105 : 0.06)
+        } else {
+            if isSelected {
+                return Color.white.opacity(contrast == .increased ? 1.0 : 0.92)
+            }
+            return Color.white.opacity(isHovered ? 0.62 : 0.40)
+        }
+    }
+
+    var body: some View {
+        let tabShape = ChromeTabShape(topRadius: Self.topRadius, bottomRadius: Self.bottomRadius)
+        HStack(spacing: 6) {
+            Button(action: onSelect) {
+                HStack(spacing: 6) {
+                    if let icon {
+                        Image(nsImage: icon)
+                            .resizable()
+                            .aspectRatio(contentMode: .fit)
+                            .frame(width: 14, height: 14)
+                            .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
+                    } else {
+                        Image(systemName: "globe")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 14, height: 14)
+                    }
+                    Text(title)
+                        .font(.system(size: 12, weight: isSelected ? .medium : .regular))
+                        .foregroundStyle(isSelected ? Color.primary : Color.secondary)
+                        .lineLimit(1)
+                    Spacer(minLength: 0)
+                }
+                .frame(maxHeight: .infinity)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityAddTraits(isSelected ? .isSelected : [])
+
+            Button(action: onClose) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(isCloseHovered || isSelected ? Color.primary : Color.secondary)
+                    .frame(width: 18, height: 18)
+                    .background(Circle().fill(Color.primary.opacity(isCloseHovered ? 0.12 : 0)))
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .onHover { isCloseHovered = $0 }
+            .accessibilityLabel("关闭标签页")
+        }
+        .padding(.leading, Self.bottomRadius + 7)
+        .padding(.trailing, Self.bottomRadius + 4)
+        .frame(height: Self.height)
+        .background(tabShape.fill(fillColor))
+        .contentShape(tabShape)
+        .onHover { isHovered = $0 }
+    }
+}
+
 private struct EmbeddedBrowserView: View {
     @ObservedObject var browser: BrowserSession
 
@@ -164,17 +338,19 @@ private struct EmbeddedBrowserView: View {
         if let active = browser.selectedEmbeddedTab {
             VStack(spacing: 0) {
                 if browser.openControllers.count > 1 {
-                    ScrollView(.horizontal) {
-                        HStack(spacing: 5) {
-                            ForEach(browser.openControllers, id: \.self) { tab in
-                                tabRow(tab)
-                                    .frame(minWidth: 120, idealWidth: 180, maxWidth: 220)
-                            }
+                    EmbeddedBrowserTabScrollStrip(selection: browser.selectedEmbeddedTab) {
+                        ForEach(browser.openControllers, id: \.self) { tab in
+                            EmbeddedBrowserTabItem(
+                                title: tab.tabTitle,
+                                icon: tab.tabIcon,
+                                isSelected: browser.selectedEmbeddedTab === tab,
+                                onSelect: { browser.selectEmbeddedTab(tab) },
+                                onClose: { browser.closeEmbeddedTab(tab) }
+                            )
+                            .frame(minWidth: 136, idealWidth: 196, maxWidth: 236)
+                            .id(tab)
                         }
-                        .padding(.horizontal, 8)
                     }
-                    .scrollIndicators(.hidden)
-                    .frame(height: 32)
                     Divider()
                 }
 
@@ -188,7 +364,7 @@ private struct EmbeddedBrowserView: View {
         }
     }
 
-    private func tabRow(_ tab: BrowserWindowController) -> some View {
+    private func overviewTabRow(_ tab: BrowserWindowController) -> some View {
         let isSelected = browser.selectedEmbeddedTab === tab
         return HStack(spacing: 8) {
             Button { browser.selectEmbeddedTab(tab) } label: {
@@ -227,7 +403,7 @@ private struct EmbeddedBrowserView: View {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 210), spacing: 12)], spacing: 12) {
                 ForEach(browser.openControllers, id: \.self) { tab in
                     VStack(alignment: .leading, spacing: 10) {
-                        tabRow(tab)
+                        overviewTabRow(tab)
                         if let url = tab.displayURL {
                             Text(url.host ?? url.absoluteString)
                                 .foregroundStyle(.secondary)

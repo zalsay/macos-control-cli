@@ -135,6 +135,7 @@ observe 返回 `frame`、`screenshotPath`、`viewport` 和可选 `ocr`。注册�
 ```sh
 ctl move --connection "$CONNECTION_UUID" --frame "$FRAME_UUID" --x "$PIXEL_X" --y "$PIXEL_Y"
 ctl click --connection "$CONNECTION_UUID" --frame "$FRAME_UUID" --x "$PIXEL_X" --y "$PIXEL_Y" --count 1
+ctl scroll --connection "$CONNECTION_UUID" --frame "$FRAME_UUID" --x "$PIXEL_X" --y "$PIXEL_Y" --delta-y -160
 ctl type --connection "$CONNECTION_UUID" --frame "$FRAME_UUID" --text "$TEXT"
 printf '%s' "$TEXT" | ctl type --connection "$CONNECTION_UUID" --frame "$FRAME_UUID" --text-stdin
 ctl press --connection "$CONNECTION_UUID" --frame "$FRAME_UUID" --key Tab
@@ -149,7 +150,9 @@ ctl observe --connection "$CONNECTION_UUID"
 显式导航现有浏览器使用 `ctl navigate --connection "$CONNECTION_UUID" --url "$URL"`。正式版仅向已注册并连接的浏览器窗口提交 HTTP(S) URL，不开放后台测试页或本地文件 URL，也不改变点击和键盘输入策略。浏览器接受请求后返回 `navigationSubmitted: true`、`effectVerified: false`，不等待页面加载完成、不确认搜索或业务效果。agent 通过 `observe` 自行确认页面。页面重定向、历史变化、加载失败不撤销已提交回执，也不作为关闭控制通道的理由。
 普通原生输入返回 `sent: true`、`effectVerified: false`，表示事件已送出。已注册浏览器的 `click ... --wait-navigation` 和 `press ... --key Enter --wait-navigation` 保留命令兼容，只发送一次输入并返回投递事实，不再等待或断言导航发生。真实目标消失、系统调用或通信失败仍如实返回错误，不能据此自动重复动作。
 
-`press --key PageDown` / `PageUp` 向当前焦点发送原生向下/向上翻页键，名称区分大小写。先让需要滚动的正文区域获得焦点；实际是否滚动、滚动哪个容器由浏览器和页面处理，再用 `observe` 确认。两个按键不接受 `--shift` 或 `--wait-navigation`，不增加鼠标滚轮支持。
+`press --key PageDown` / `PageUp` 向当前焦点发送原生向下/向上翻页键，名称区分大小写。先让需要滚动的正文区域获得焦点。两个按键不接受 `--shift` 或 `--wait-navigation`。
+
+`scroll` 向截图坐标指向的区域投递一次纵向滚轮事件。`--delta-y` 是非零整数，负值向下、正值向上，绝对值最多 1000 像素。批量命令和 DSH 使用 `deltaY`。只有坐标按截图比例换算。页面实际滚动的容器和距离由浏览器与页面决定，投递后用 `observe` 确认。
 
 `back` 是 `press --key Backspace` 的便捷别名，使用同一个按键投递和回执路径。焦点不在可编辑内容中时，由 Safarier 原生 Backspace 行为处理历史后退；输入框或可编辑内容获得焦点时仍执行退格删除。需要后退时，先通过观察确认焦点，必要时点击页面非编辑区域再发送。没有历史记录时不保证发生页面变化。sfa 不判断后退是否成功，agent 应通过后续 `observe`（需要时结合 `state`）确认。`back` 不接受 `--shift` 或 `--wait-navigation`。
 
@@ -222,7 +225,7 @@ release 成功应含 `controlReleased`：`inputReleased`、`artifactsCleaned`、
 ## 7. 遇到限制时
 
 - 已注册控制没有固定90秒寿命；仍需主动 release 并核对交还回执。单次请求超时或传输中断不等于页面未执行，不自动重放。
-- mouseDown/mouseUp 若使用，须在10秒 held 门限内配对；滚轮目前禁用。
+- mouseDown/mouseUp 若使用，须在10秒 held 门限内配对。
 - 不全局输入、不 DOM 合成输入、不用 PID 路由。身份拒绝时检查实际 App 路径、唯一 Manager、授权与 workspace/profile 一致性，以实际错误为准，不修改门禁。
 - `RUNNER_EXITED` 不能单独证明进程已退出；generation 身份采样失败也可映射为此错误。保存原始结果，结合实际进程状态与本次连接阶段日志定位，不盲重连。
 - TIMEOUT、INDETERMINATE 或其他结果不确定时保存原始输出，不盲重试输入或生命周期动作。release 已发出后不再用 disconnect“兜底”。

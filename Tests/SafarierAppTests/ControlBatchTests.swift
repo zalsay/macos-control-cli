@@ -15,6 +15,16 @@ final class ControlBatchTests: XCTestCase {
         return try ControlBatch.decode(JSONSerialization.data(withJSONObject: input))
     }
 
+    func testScrollUsesObservedFrameAndSignedDelta() throws {
+        let step: [String: Any] = ["operation": "scroll", "frame": "$last.frame", "x": 20, "y": 40, "deltaY": -160]
+        let batch = try parse([["operation": "observe"], step], initial: connection)
+        let op = try batch.steps[1].operation(connection: connection, frame: frame)
+        XCTAssertEqual(op, .scroll(connection: connection, frame: frame, x: 20, y: 40, deltaY: -160))
+        XCTAssertTrue(RemoteControlPolicy.permits(op))
+        XCTAssertEqual(RemoteControlPolicy.connection(in: op), connection)
+        XCTAssertThrowsError(try parse([step], initial: connection))
+    }
+
     func testOrdersRequestsAndWaitsOnlyBetweenSteps() throws {
         let batch = try parse([
             ["operation": "connect", "waitMs": 125],

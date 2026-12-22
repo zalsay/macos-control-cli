@@ -78,7 +78,7 @@ struct ControlBatch {
             guard let n = raw[key] as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(), n.doubleValue.isFinite else {
                 throw ControlError.invalidRequest
             }
-            args += ["--" + key, n.stringValue]
+            args += [key == "deltaY" ? "--delta-y" : "--" + key, n.stringValue]
         }
         func flag(_ field: String, _ flag: String) throws {
             allowed.insert(field)
@@ -91,7 +91,7 @@ struct ControlBatch {
             guard let selected = try optionalUUID(raw["profile"]) ?? profile else { throw ControlError.invalidRequest }
             args += ["--profile", selected.uuidString]
         case "state", "observe", "navigate", "click-target", "select-file", "move", "mouseDown", "mouseUp",
-             "click", "press", "back", "type", "cancel", "disconnect", "release":
+             "click", "scroll", "press", "back", "type", "cancel", "disconnect", "release":
             allowed.insert("connection")
             if raw["connection"] as? String == "$last.connection" {
                 guard previous == "connect" || previous == "observe" else { throw ControlError.invalidRequest }
@@ -101,7 +101,7 @@ struct ControlBatch {
             } else if canHaveConnection {
                 connection = .currentConnection
             } else { throw ControlError.invalidRequest }
-            if ["move", "mouseDown", "mouseUp", "click", "press", "back", "type"].contains(name) {
+            if ["move", "mouseDown", "mouseUp", "click", "scroll", "press", "back", "type"].contains(name) {
                 allowed.insert("frame")
                 if raw["frame"] as? String == "$last.frame" {
                     guard previous == "observe" else { throw ControlError.invalidRequest }
@@ -116,8 +116,9 @@ struct ControlBatch {
                 allowed.insert("paths")
                 guard let paths = raw["paths"] as? [String], AutomationFileSelection.valid(paths) else { throw ControlError.invalidRequest }
                 for path in paths { args += ["--path", path] }
-            case "move", "mouseDown", "mouseUp", "click":
+            case "move", "mouseDown", "mouseUp", "click", "scroll":
                 try number("x"); try number("y")
+                if name == "scroll" { try number("deltaY") }
                 if name == "click" {
                     allowed.insert("count")
                     if raw["count"] != nil { args += ["--count", String(try integer(raw["count"], default: 1))] }

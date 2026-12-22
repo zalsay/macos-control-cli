@@ -19,11 +19,19 @@ public struct AutomationError: Error {
     public let code: Code
     public init(code: Code, sideEffects: SideEffects? = nil) { self.code = code }
 }
-public struct ViewportPoint { public let x: Double, y: Double }
-public enum AutomationKey { case backspace, left, right }
+public struct ViewportPoint {
+    public let x: Double, y: Double
+    public init(x: Double, y: Double) { self.x = x; self.y = y }
+}
+public enum AutomationKey: CaseIterable {
+    case backspace, delete, enter, tab, escape, left, right, up, down, home, end, pageUp, pageDown
+}
+public enum AutomationNavigationInput { case enter, click(point: ViewportPoint) }
 public enum AutomationAction {
-    case capabilities, openSession, getState, screenshot, navigate(url: URL), navigateByInput, move, mouseDown, mouseUp
+    case capabilities, openSession, getState, screenshot, navigate(url: URL), move, mouseDown, mouseUp
+    case navigateByInput(input: AutomationNavigationInput, viewVersion: UInt64)
     case selectFiles([String])
+    case scroll(point: ViewportPoint, viewVersion: UInt64, deltaX: Double, deltaY: Double)
     case click(point: ViewportPoint, viewVersion: UInt64, count: Int), insertText(String), key(name: AutomationKey, shift: Bool)
     case cancel, closeSession, releaseControl, commitControlRelease, unsupported
 }

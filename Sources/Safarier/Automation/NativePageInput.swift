@@ -168,6 +168,10 @@ final class NativePageInput {
         input.registeredTarget = AutomationTargetIdentity(profileID: UUID(), runnerInstanceID: UUID(), windowID: UUID(), pageID: UUID())
         return input
     }
+    func beginRegisteredActivityForPolicyTest() {
+        registeredLeaseID = BrowserWindowController.registeredLeaseID(window: window)
+        beginActivity()
+    }
     var policyTestFailure: String? { failure }
     var policyTestUncertainDispatch: Bool { uncertainDispatch }
     func markPolicyTestUncertainDispatch() { uncertainDispatch = true }
@@ -313,18 +317,20 @@ final class NativePageInput {
 
     private func deliver(_ target: NSObject, _ event: NSEvent) {
         var detail: NSString?
-        if event.type == .scrollWheel {
-            // The mouse fence does not establish scroll completion.
-            uncertainDispatch = true
-        } else {
+        if event.type != .scrollWheel {
             mouseDispatchGeneration &+= 1
             pendingMouse = true
         }
         #if SAFARIER_BOUND_LOCAL_CANDIDATE
+        // Registered input reports synchronous receiver delivery only. A fixture
+        // still needs a wheel completion fence, which the mouse fence cannot give.
+        if event.type == .scrollWheel && registeredTarget == nil { uncertainDispatch = true }
         let diagnosticStart = DispatchTime.now().uptimeNanoseconds
         if boundContext != nil && event.type == .mouseMoved {
             fputs("HOVER_NATIVE phase=scoped_dispatch.before elapsed_ms=0 pendingMouse=\(pendingMouse)\n", stderr)
         }
+        #else
+        if event.type == .scrollWheel { uncertainDispatch = true }
         #endif
         let status = SFRDispatchScopedMouseEvent(target, event, buttonMask, &detail)
         #if SAFARIER_BOUND_LOCAL_CANDIDATE
@@ -481,9 +487,6 @@ final class NativePageInput {
         textClient.insertText(text, replacementRange: NSRange(location: NSNotFound, length: 0))
     }
     func scroll(_ x: Double, _ y: Double, delta: Int32) {
-        #if SAFARIER_BOUND_LOCAL_CANDIDATE && !SAFARIER_WHEEL_OBSERVER_PROBE
-        guard registeredTarget == nil else { failure = "registered wheel unavailable"; return }
-        #endif
         let point = NSPoint(x: x, y: y)
         guard valid(point) else { return }
         let p = windowPoint(point)
@@ -589,11 +592,6 @@ final class NativePageInput {
 
     /// Native delivery is not a claim about DOM processing. The production gate is still closed.
     func perform(_ action: AutomationAction, viewVersion: UInt64) async throws -> AutomationResult {
-        #if SAFARIER_BOUND_LOCAL_CANDIDATE && !SAFARIER_WHEEL_OBSERVER_PROBE
-        if registeredTarget != nil, case .scroll = action {
-            throw AutomationError(code: .uiPolicyUnavailable)
-        }
-        #endif
         #if SAFARIER_BOUND_LOCAL_CANDIDATE
         let diagnosticStart = DispatchTime.now().uptimeNanoseconds
         let diagnosticMove: Bool

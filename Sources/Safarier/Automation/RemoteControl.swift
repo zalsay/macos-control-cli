@@ -11,7 +11,7 @@ enum RemoteControlPolicy {
     static func permits(_ operation: ControlOperation) -> Bool {
         switch operation {
         case .status, .capabilities, .connect, .state, .observe, .navigate,
-             .clickTarget, .move, .mouseDown, .mouseUp, .click, .type, .press,
+             .clickTarget, .move, .mouseDown, .mouseUp, .click, .scroll, .type, .press,
              .pressEnterAndWait, .clickAndWait, .cancel, .disconnect, .release:
             if case let .navigate(_, url) = operation { return safeURL(url) }
             return true
@@ -30,7 +30,7 @@ enum RemoteControlPolicy {
         switch operation {
         case let .state(id), let .observe(id), let .navigate(id, _), let .clickTarget(id, _),
              let .selectFile(id, _), let .move(id, _, _, _), let .mouseDown(id, _, _, _),
-             let .mouseUp(id, _, _, _), let .click(id, _, _, _, _), let .type(id, _, _),
+             let .mouseUp(id, _, _, _), let .click(id, _, _, _, _), let .scroll(id, _, _, _, _), let .type(id, _, _),
              let .typeFromStdin(id, _), let .press(id, _, _, _), let .pressEnterAndWait(id, _),
              let .clickAndWait(id, _, _, _), let .cancel(id), let .disconnect(id), let .release(id):
             return id

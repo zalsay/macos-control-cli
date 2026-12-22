@@ -32,7 +32,12 @@ The native reply is not proof that the site accepted the upload; use
 - Session: `connect` (profile UUID), `state`, `observe`, `cancel`, `disconnect`,
   `release`.
 - Browser: `navigate`, `click-target`, `select-file`, `move`, `mouseDown`,
-  `mouseUp`, `click`, `press`, `back`, `type`.
+  `mouseUp`, `click`, `scroll`, `press`, `back`, `type`.
+
+`scroll` sends one vertical wheel event at screenshot coordinates `x`, `y` on
+the given `frame`. Set `deltaY` to a nonzero integer from -1000 to 1000.
+Negative values scroll down and positive values scroll up. Use `observe` to
+check the resulting position.
 
 The pointer operations take `frame`, `x`, `y`; `click` also accepts optional
 `count` (1 or 2). `press` takes `frame` and `key`, with optional `shift`.
@@ -123,7 +128,7 @@ bundle-add workflow and the packaged tarball; for example, with that runtime's
 `DSH_HOME` and launcher already selected:
 
 ```sh
-dsh plugin --profile web add --save-exact /absolute/path/safarier-dsh-sfa-tool-0.4.0.tgz
+dsh plugin --profile web add --save-exact /absolute/path/safarier-dsh-sfa-tool-0.5.0.tgz
 ```
 
 The runtime expects the installed local launcher at `~/.local/bin/sfa` and

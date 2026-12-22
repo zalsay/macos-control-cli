@@ -2,6 +2,7 @@ import XCTest
 import AppKit
 import WebKit
 import SafarierCore
+import SafarierObjCSupport
 import SafarierWebKit
 @testable import Safarier
 
@@ -160,6 +161,51 @@ final class BrowserSessionRestoreTests: XCTestCase {
     }
 
     #if SAFARIER_BOUND_LOCAL_CANDIDATE
+    func testRestoredStartPageIsReadyForRegisteredControl() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let workspace = SafarierWorkspace(root: root)
+        let profile = Profile(name: "registered-start-page", mode: .persistent)
+        let store = TabSessionStore(workspace: workspace, profileID: profile.id)
+        let blank = SavedTab(url: nil, title: "起始页面")
+        try store.save(SavedSession(windows: [SavedSessionWindow(tabs: [blank])]))
+
+        let session = try makeSession(profile: profile, workspace: workspace)
+        session.startRegisteredInteractive(url: nil)
+        defer {
+            for controller in session.openControllers { controller.window.close() }
+        }
+        let controller = try XCTUnwrap(session.openControllers.first)
+        let webView = controller.webView
+        let idle = expectation(for: NSPredicate { _, _ in !webView.isLoading }, evaluatedWith: nil)
+        wait(for: [idle], timeout: 5)
+        let ready = expectation(description: "WebKit acknowledged background activity")
+        var lease: AnyObject?
+        let status = SFRBeginBackgroundPageActivity(webView, &lease, { ready.fulfill() }, nil)
+        XCTAssertEqual(status, .OK)
+        let token = try XCTUnwrap(lease)
+        defer { XCTAssertEqual(SFRFinishBackgroundPageActivity(token, false, {}, nil), .OK) }
+        wait(for: [ready], timeout: 5)
+
+        XCTAssertEqual(webView.url?.absoluteString, "about:blank")
+        XCTAssertTrue(controller.isShowingStartPage)
+        XCTAssertNil(controller.displayURL)
+        session.saveSessionState()
+        XCTAssertEqual(try store.load()?.windows.first?.tabs, [blank])
+
+        let destination = try XCTUnwrap(URL(string: "https://shop.example.test/item"))
+        webView.loadSimulatedRequest(URLRequest(url: destination), responseHTML: "<title>Item</title>")
+        let loaded = expectation(for: NSPredicate { _, _ in
+            webView.url == destination && !webView.isLoading
+        }, evaluatedWith: nil)
+        wait(for: [loaded], timeout: 5)
+        XCTAssertFalse(controller.isShowingStartPage)
+        XCTAssertEqual(controller.displayURL, destination)
+        session.saveSessionState()
+        XCTAssertEqual(try store.load()?.windows.first?.tabs.first?.url, destination)
+    }
+
     func testStartRegisteredInteractiveRestoresTabs() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
