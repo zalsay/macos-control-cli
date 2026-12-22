@@ -379,17 +379,27 @@ final class ManagerAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
     private func requestExplicitExit() {
         guard !presentingExit, !explicitExitState.isShutdownInFlight, !hostTerminationPending else { return }
         confirmedPendingCancellation = false
+        hostService.setExplicitExitPromptActive(true)
         let targets: [ManagerExitTarget]
-        do { targets = try fullExitSnapshot() } catch { presentExplicitExitFailure(error); return }
+        do { targets = try fullExitSnapshot() } catch {
+            hostService.setExplicitExitPromptActive(false)
+            presentExplicitExitFailure(error)
+            return
+        }
         confirmExit(targets, force: false) { [weak self] confirmed in
-            guard confirmed else { return }
-            self?.beginConfirmedExit(targets)
+            guard let self else { return }
+            guard confirmed else {
+                self.hostService.setExplicitExitPromptActive(false)
+                return
+            }
+            self.beginConfirmedExit(targets)
         }
     }
 
     private func beginConfirmedExit(_ targets: [ManagerExitTarget]) {
         switch explicitExitState.request(pendingWork: ManagerAutomationHooks.combinedPendingWork, allowBusyPreflight: true) {
         case .refusePendingWork:
+            hostService.setExplicitExitPromptActive(false)
             showPendingWorkExitRefusal(ManagerAutomationHooks.combinedPendingWork)
             return
         case .alreadyInFlight:
@@ -454,7 +464,12 @@ final class ManagerAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
                 for target in targets where target.role == .proxy { target.signal(SIGTERM) }
             }
         }
-        let remaining = await ManagerExitInventory.wait(targets)
+        let remaining: [ManagerExitTarget]
+        if ManagerAutomationHooks.combinedPendingWork == 0 {
+            remaining = await ManagerExitInventory.wait(targets)
+        } else {
+            remaining = targets.filter(\.isAlive)
+        }
         try checkScope()
         if !remaining.isEmpty || ManagerAutomationHooks.combinedPendingWork > 0 {
             let confirmed = await withCheckedContinuation { continuation in
@@ -467,7 +482,7 @@ final class ManagerAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
             DshService.shared.stop(gracefulOnly: true)
             for target in remaining { target.signal(SIGKILL) }
             guard await ManagerExitInventory.wait(remaining).isEmpty else { throw ManagerHostFailure.unavailable("未能确认所有剩余进程退出。") }
-            try hostService.finishForcedExit()
+            try await hostService.finishForcedExit()
         } else if let backendError { throw backendError }
         guard try fullExitSnapshot().isEmpty else { throw ManagerHostFailure.unavailable("仍有当前安装的进程，Manager 保持运行。") }
     }

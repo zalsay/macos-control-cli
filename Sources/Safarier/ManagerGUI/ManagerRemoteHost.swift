@@ -39,18 +39,33 @@ final class ManagerHostDaemonService: ManagerHostServicing {
     private var explicitExitTask: Task<Void, Error>?
     private var explicitExitCompleted = false
     private var shuttingDown = false
+    private var explicitExitPromptActive = false
     private var localDaemon: ManagerHostChild?
     private var localStartup: Task<Void, Never>?
     #if SAFARIER_CONTROL_TESTING
     var testLocalStartup: (@MainActor () async throws -> Void)?
+
+    func installTestOwnedLocalDaemon(process: Process, runtimePath: String) {
+        let child = ManagerHostChild(process: process, profileID: nil, runtimePath: runtimePath)
+        process.terminationHandler = { [weak child] process in
+            let status = process.terminationStatus
+            Task { @MainActor in child?.recordExit(status) }
+        }
+        if !process.isRunning { child.recordExit(process.terminationStatus) }
+        localDaemon = child
+    }
     #endif
 
     var hasOwnedChildren: Bool { !children.isEmpty || localDaemon != nil }
     var needsTerminationCheck: Bool { hasOwnedChildren || !startingProfiles.isEmpty || localStartup != nil }
 
+    func setExplicitExitPromptActive(_ active: Bool) {
+        explicitExitPromptActive = active
+    }
+
     /// Reserve before returning to the launch caller; Runner launch does not wait for the daemon.
     func scheduleLocalDaemon(for profile: Profile) {
-        guard profile.allowsAgentAccess, !shuttingDown, localStartup == nil else { return }
+        guard profile.allowsAgentAccess, !shuttingDown, !explicitExitPromptActive, localStartup == nil else { return }
         localStartup = Task { @MainActor [weak self] in
             guard let self else { return }
             defer { localStartup = nil }
@@ -87,7 +102,7 @@ final class ManagerHostDaemonService: ManagerHostServicing {
             try await verifyLocalDaemon(applicationPath: appPath, expectedPeerPID: nil)
             return
         }
-        guard !shuttingDown else { return }
+        guard !shuttingDown, !explicitExitPromptActive else { return }
 
         let process = Process()
         process.executableURL = executable
@@ -103,10 +118,17 @@ final class ManagerHostDaemonService: ManagerHostServicing {
         try process.run()
         localDaemon = child
         let deadline = ContinuousClock.now.advanced(by: .seconds(Self.startTimeout))
+        var shutdownSeenAt: ContinuousClock.Instant? = nil
         while process.isRunning, ContinuousClock.now < deadline {
             if (try? await Self.localEndpointConnectable(runtimePath, create: false)) == true {
+                if shuttingDown || explicitExitPromptActive { return }
                 try await verifyLocalDaemon(applicationPath: appPath, expectedPeerPID: child.pid)
                 return
+            }
+            if shuttingDown {
+                let firstSeen = shutdownSeenAt ?? ContinuousClock.now
+                shutdownSeenAt = firstSeen
+                if ContinuousClock.now >= firstSeen.advanced(by: .seconds(2)) { break }
             }
             try await Task.sleep(for: .milliseconds(100))
         }
@@ -247,11 +269,19 @@ final class ManagerHostDaemonService: ManagerHostServicing {
     }
 
     /// After a separately confirmed force stop, reconcile retained children only once they actually exited.
-    func finishForcedExit() throws {
+    func finishForcedExit() async throws {
         guard explicitExitTask == nil || explicitExitCompleted, startingProfiles.isEmpty, localStartup == nil,
               stopTasks.isEmpty, shutdownTask == nil else { throw ManagerHostFailure.unavailable("仍有 Backend 操作在进行。") }
-        for child in Array(children.values) + (localDaemon.map { [$0] } ?? []) {
+        let owned = Array(children.values) + (localDaemon.map { [$0] } ?? [])
+        for child in owned {
+            if child.process.isRunning {
+                _ = await child.waitForExit(timeout: Self.childExitTimeout)
+            }
+            if !child.process.isRunning { child.recordExit(child.process.terminationStatus) }
             guard !child.process.isRunning else { throw ManagerHostFailure.unavailable("仍有运行中的 Backend。") }
+            if await Self.socketExistsOffMain(child.socketPath) {
+                _ = await Self.cleanStaleSocketIfInactive(child.runtimePath)
+            }
             forget(child)
         }
         shuttingDown = true
@@ -262,6 +292,7 @@ final class ManagerHostDaemonService: ManagerHostServicing {
     /// this explicit shutdown completed (for example, a later exit precondition
     /// changed). A call during an in-flight shutdown is intentionally ignored.
     func resumeAfterCancelledExplicitExit() {
+        explicitExitPromptActive = false
         guard explicitExitCompleted else { return }
         explicitExitTask = nil
         explicitExitCompleted = false
@@ -290,8 +321,10 @@ final class ManagerHostDaemonService: ManagerHostServicing {
         for child in owned {
             if !child.process.isRunning { child.recordExit(child.process.terminationStatus) }
             if child.hasExited {
-                guard !(await Self.socketExistsOffMain(child.socketPath)) else {
-                    throw ManagerHostFailure.unavailable("Manager-owned Host 子进程已退出，但原 socket 仍存在；为避免触碰替代进程，未停止任何 backend。")
+                if await Self.socketExistsOffMain(child.socketPath) {
+                    guard await Self.cleanStaleSocketIfInactive(child.runtimePath) == .absentOrCleanedStale else {
+                        throw ManagerHostFailure.unavailable("Manager-owned Host 子进程已退出，但原 socket 仍存在；为避免触碰替代进程，未停止任何 backend。")
+                    }
                 }
                 forget(child)
                 continue
@@ -344,6 +377,9 @@ final class ManagerHostDaemonService: ManagerHostServicing {
                 guard await Self.waitForSocketAbsence(target.runtimePath + "/control.sock",
                                                       timeout: Self.socketRemovalTimeout) else {
                     throw ManagerHostFailure.unavailable("默认 CLI Host 已接受停止请求，但固定 runtime 的 socket 仍存在；没有重试或删除 socket。")
+                }
+                if let proc = approved.first(where: { $0.pid == target.endpoint.peer.pid && $0.version == target.endpoint.peer.pidversion }) {
+                    _ = await ManagerExitInventory.wait([proc])
                 }
             }
         }
@@ -492,8 +528,10 @@ final class ManagerHostDaemonService: ManagerHostServicing {
     private func stopOwnedChildNow(_ child: ManagerHostChild, applicationPath: String) async throws {
         if !child.process.isRunning { child.recordExit(child.process.terminationStatus) }
         if child.hasExited {
-            guard !(await Self.socketExistsOffMain(child.socketPath)) else {
-                throw ManagerHostFailure.unavailable("Manager 启动的 Host 子进程已退出，但 socket 仍存在；为避免停止同 runtime 的替代进程，Manager 保持运行。请检查状态并确认 socket 所属者。")
+            if await Self.socketExistsOffMain(child.socketPath) {
+                guard await Self.cleanStaleSocketIfInactive(child.runtimePath) == .absentOrCleanedStale else {
+                    throw ManagerHostFailure.unavailable("Manager 启动的 Host 子进程已退出，但 socket 仍存在；为避免停止同 runtime 的替代进程，Manager 保持运行。请检查状态并确认 socket 所属者。")
+                }
             }
             forget(child)
             return
@@ -561,6 +599,36 @@ final class ManagerHostDaemonService: ManagerHostServicing {
                 gate.finish(.failure(ManagerHostFailure.unavailable("Host 控制 socket 请求超时；停止是否完成无法确认，Manager 保持运行且不会强制结束进程。请查询状态后重试。")))
             }
         }
+    }
+
+    private enum OwnedExitedSocketDisposition: Sendable {
+        case absentOrCleanedStale
+        case activeOrUncertain
+    }
+
+    nonisolated private static func cleanStaleSocketIfInactive(_ runtimePath: String) async -> OwnedExitedSocketDisposition {
+        await Task.detached(priority: .utility) {
+            let socketPath = runtimePath + "/control.sock"
+            if !socketExists(socketPath) { return .absentOrCleanedStale }
+            do {
+                let runtime = try ControlRuntime(path: runtimePath, create: false)
+                guard let lock = try runtime.acquireStartupLock(waitSeconds: 2) else {
+                    return .activeOrUncertain
+                }
+                defer { lock.release() }
+                switch try runtime.startupSocketState(lockedBy: lock) {
+                case .absent:
+                    return .absentOrCleanedStale
+                case .stale(let identity):
+                    try runtime.removeStaleSocket(identity, lockedBy: lock)
+                    return .absentOrCleanedStale
+                case .active:
+                    return .activeOrUncertain
+                }
+            } catch {
+                return socketExists(socketPath) ? .activeOrUncertain : .absentOrCleanedStale
+            }
+        }.value
     }
 
     nonisolated private static func socketExistsOffMain(_ path: String) async -> Bool {
@@ -636,18 +704,34 @@ private final class ManagerHostChild {
     }
 
     func waitForExit(timeout: TimeInterval) async -> Int32? {
+        if !process.isRunning { recordExit(process.terminationStatus) }
         if let exitStatus { return exitStatus }
         let id = UUID()
         return await withCheckedContinuation { continuation in
+            if !process.isRunning { recordExit(process.terminationStatus) }
             if let exitStatus {
                 continuation.resume(returning: exitStatus)
                 return
             }
             exitWaiters[id] = continuation
             Task { @MainActor [weak self] in
-                try? await Task.sleep(for: .seconds(timeout))
+                let deadline = ContinuousClock.now.advanced(by: .seconds(timeout))
+                while let self, self.exitWaiters[id] != nil {
+                    if !self.process.isRunning {
+                        self.recordExit(self.process.terminationStatus)
+                        return
+                    }
+                    if ContinuousClock.now >= deadline { break }
+                    try? await Task.sleep(for: .milliseconds(25))
+                }
                 guard let self, let waiter = self.exitWaiters.removeValue(forKey: id) else { return }
-                waiter.resume(returning: nil)
+                if !self.process.isRunning {
+                    let status = self.process.terminationStatus
+                    self.recordExit(status)
+                    waiter.resume(returning: self.exitStatus ?? status)
+                } else {
+                    waiter.resume(returning: nil)
+                }
             }
         }
     }

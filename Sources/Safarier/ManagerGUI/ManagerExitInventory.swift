@@ -68,6 +68,8 @@ enum ManagerExitInventory {
         for pid in pids where pid > 1 && pid != getpid() {
             guard let exe = path(pid) else { continue }
             guard pid == dshPID || exe == main || proxyPaths.contains(exe) || exe == runner + "MacOS/Safarier AI Browser" || exe == runner + "MacOS/Safarier" else { continue }
+            var info = proc_bsdinfo(); let len = Int32(MemoryLayout.size(ofValue: info))
+            guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, len) == len, info.pbi_uid == geteuid(), info.pbi_status != 5 else { continue }
             let initialVersion = cs_exit_pidversion(pid)
             let role: ManagerExitTarget.Role
             if pid == dshPID { role = .dsh }
@@ -80,8 +82,6 @@ enum ManagerExitInventory {
                     role = .daemon(cmd.options.runtimePath ?? NSHomeDirectory() + "/.safarier-control")
                 } else { role = .client }
             } else { continue }
-            var info = proc_bsdinfo(); let len = Int32(MemoryLayout.size(ofValue: info))
-            guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, len) == len, info.pbi_uid == geteuid(), info.pbi_status != 5 else { continue }
             let version = cs_exit_pidversion(pid)
             guard version != 0, version == initialVersion, path(pid) == exe else {
                 if path(pid) == nil { continue }; throw ManagerHostFailure.unavailable("无法核验 PID \(pid) 的进程身份；没有按名称结束进程。")
