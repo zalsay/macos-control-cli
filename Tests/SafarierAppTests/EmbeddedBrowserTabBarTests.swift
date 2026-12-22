@@ -33,6 +33,30 @@ final class EmbeddedBrowserTabBarTests: XCTestCase {
         XCTAssertTrue(path.contains(CGPoint(x: 93, y: 27)))
     }
 
+    func testTabSeparatorVisibilityRules() {
+        let count = 5
+        // Selected tab 1, no hover: only seams 2-3 and 3-4 show a separator.
+        XCTAssertFalse(EmbeddedBrowserTabLayout.showsTrailingSeparator(at: 0, count: count, selectedIndex: 1, hoveredIndex: nil))
+        XCTAssertFalse(EmbeddedBrowserTabLayout.showsTrailingSeparator(at: 1, count: count, selectedIndex: 1, hoveredIndex: nil))
+        XCTAssertTrue(EmbeddedBrowserTabLayout.showsTrailingSeparator(at: 2, count: count, selectedIndex: 1, hoveredIndex: nil))
+        XCTAssertTrue(EmbeddedBrowserTabLayout.showsTrailingSeparator(at: 3, count: count, selectedIndex: 1, hoveredIndex: nil))
+        XCTAssertFalse(EmbeddedBrowserTabLayout.showsTrailingSeparator(at: 4, count: count, selectedIndex: 1, hoveredIndex: nil))
+
+        // Selected tab 1, hovered tab 3: seams flanking both 1 and 3 are hidden.
+        XCTAssertFalse(EmbeddedBrowserTabLayout.showsTrailingSeparator(at: 0, count: count, selectedIndex: 1, hoveredIndex: 3))
+        XCTAssertFalse(EmbeddedBrowserTabLayout.showsTrailingSeparator(at: 1, count: count, selectedIndex: 1, hoveredIndex: 3))
+        XCTAssertFalse(EmbeddedBrowserTabLayout.showsTrailingSeparator(at: 2, count: count, selectedIndex: 1, hoveredIndex: 3))
+        XCTAssertFalse(EmbeddedBrowserTabLayout.showsTrailingSeparator(at: 3, count: count, selectedIndex: 1, hoveredIndex: 3))
+        XCTAssertFalse(EmbeddedBrowserTabLayout.showsTrailingSeparator(at: 4, count: count, selectedIndex: 1, hoveredIndex: 3))
+
+        // Selected tab 0, no hover: seams 1-2, 2-3, and 3-4 show separators.
+        XCTAssertFalse(EmbeddedBrowserTabLayout.showsTrailingSeparator(at: 0, count: count, selectedIndex: 0, hoveredIndex: nil))
+        XCTAssertTrue(EmbeddedBrowserTabLayout.showsTrailingSeparator(at: 1, count: count, selectedIndex: 0, hoveredIndex: nil))
+        XCTAssertTrue(EmbeddedBrowserTabLayout.showsTrailingSeparator(at: 2, count: count, selectedIndex: 0, hoveredIndex: nil))
+        XCTAssertTrue(EmbeddedBrowserTabLayout.showsTrailingSeparator(at: 3, count: count, selectedIndex: 0, hoveredIndex: nil))
+        XCTAssertFalse(EmbeddedBrowserTabLayout.showsTrailingSeparator(at: 4, count: count, selectedIndex: 0, hoveredIndex: nil))
+    }
+
     func testEmbeddedTabStripHidesScrollbarsEvenWhenAlwaysShown() {
         let key = "AppleShowScrollBars"
         let previous = UserDefaults.standard.object(forKey: key)
@@ -52,10 +76,16 @@ final class EmbeddedBrowserTabBarTests: XCTestCase {
                     title: "Tab \(index)",
                     icon: nil,
                     isSelected: index == 0,
+                    showsTrailingSeparator: EmbeddedBrowserTabLayout.showsTrailingSeparator(
+                        at: index,
+                        count: 10,
+                        selectedIndex: 0,
+                        hoveredIndex: nil
+                    ),
                     onSelect: {},
                     onClose: {}
                 )
-                .frame(minWidth: 136, idealWidth: 196, maxWidth: 236)
+                .frame(minWidth: 120, idealWidth: 180, maxWidth: 220)
                 .id(index)
             }
         }

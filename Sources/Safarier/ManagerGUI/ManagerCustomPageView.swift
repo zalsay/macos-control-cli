@@ -214,6 +214,20 @@ struct ChromeTabShape: Shape {
     }
 }
 
+enum EmbeddedBrowserTabLayout {
+    static func showsTrailingSeparator(
+        at index: Int,
+        count: Int,
+        selectedIndex: Int?,
+        hoveredIndex: Int?
+    ) -> Bool {
+        guard index >= 0, index + 1 < count else { return false }
+        if index == selectedIndex || index + 1 == selectedIndex { return false }
+        if index == hoveredIndex || index + 1 == hoveredIndex { return false }
+        return true
+    }
+}
+
 struct EmbeddedBrowserTabScrollStrip<Selection: Hashable, Content: View>: View {
     static var stripHeight: CGFloat { 34 }
     static var topPadding: CGFloat { 5 }
@@ -229,13 +243,13 @@ struct EmbeddedBrowserTabScrollStrip<Selection: Hashable, Content: View>: View {
                 HStack(spacing: 0) {
                     content()
                 }
-                .padding(.horizontal, 4)
+                .padding(.horizontal, 10)
                 .padding(.top, Self.topPadding)
                 .frame(height: Self.stripHeight, alignment: .bottom)
             }
             .scrollIndicators(.never)
             .frame(height: Self.stripHeight)
-            .background(MetallicTheme.chromeBackground(for: colorScheme).opacity(colorScheme == .dark ? 0.45 : 0.65))
+            .background(MetallicTheme.chromeBackground(for: colorScheme).opacity(colorScheme == .dark ? 0.60 : 0.85))
             .onChange(of: selection) { _, target in
                 guard let target else { return }
                 if reduceMotion {
@@ -258,31 +272,38 @@ struct EmbeddedBrowserTabItem: View {
     let title: String
     let icon: NSImage?
     let isSelected: Bool
+    var showsTrailingSeparator: Bool = false
     let onSelect: () -> Void
     let onClose: () -> Void
+    var onHoverChange: ((Bool) -> Void)? = nil
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var contrast
     @State private var isHovered = false
     @State private var isCloseHovered = false
 
-    private var fillColor: Color {
+    private var selectedFillColor: Color {
         if colorScheme == .dark {
-            let ink = MetallicTheme.brushedSilver
-            if isSelected {
-                return ink.opacity(contrast == .increased ? 0.25 : 0.16)
-            }
-            return ink.opacity(isHovered ? 0.105 : 0.06)
-        } else {
-            if isSelected {
-                return Color.white.opacity(contrast == .increased ? 1.0 : 0.92)
-            }
-            return Color.white.opacity(isHovered ? 0.62 : 0.40)
+            return MetallicTheme.brushedSilver.opacity(contrast == .increased ? 0.26 : 0.17)
         }
+        return Color.white.opacity(contrast == .increased ? 1.0 : 0.96)
+    }
+
+    private var hoverFillColor: Color {
+        if colorScheme == .dark {
+            return MetallicTheme.brushedSilver.opacity(0.09)
+        }
+        return Color.white.opacity(0.50)
+    }
+
+    private var separatorColor: Color {
+        if colorScheme == .dark {
+            return MetallicTheme.brushedSilver.opacity(contrast == .increased ? 0.34 : 0.22)
+        }
+        return MetallicTheme.darkText.opacity(contrast == .increased ? 0.30 : 0.20)
     }
 
     var body: some View {
-        let tabShape = ChromeTabShape(topRadius: Self.topRadius, bottomRadius: Self.bottomRadius)
         HStack(spacing: 6) {
             Button(action: onSelect) {
                 HStack(spacing: 6) {
@@ -322,32 +343,86 @@ struct EmbeddedBrowserTabItem: View {
             .onHover { isCloseHovered = $0 }
             .accessibilityLabel("关闭标签页")
         }
-        .padding(.leading, Self.bottomRadius + 7)
-        .padding(.trailing, Self.bottomRadius + 4)
+        .padding(.leading, 10)
+        .padding(.trailing, 6)
         .frame(height: Self.height)
-        .background(tabShape.fill(fillColor))
-        .contentShape(tabShape)
-        .onHover { isHovered = $0 }
+        .background {
+            if isSelected {
+                ChromeTabShape(topRadius: Self.topRadius, bottomRadius: Self.bottomRadius)
+                    .fill(selectedFillColor)
+                    .padding(.horizontal, -Self.bottomRadius)
+                    .allowsHitTesting(false)
+            } else if isHovered {
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(hoverFillColor)
+                    .padding(.horizontal, 2)
+                    .padding(.top, 2)
+                    .padding(.bottom, 4)
+                    .allowsHitTesting(false)
+            }
+        }
+        .overlay(alignment: .trailing) {
+            if showsTrailingSeparator {
+                Capsule()
+                    .fill(separatorColor)
+                    .frame(width: 1, height: 15)
+                    .allowsHitTesting(false)
+            }
+        }
+        .contentShape(Rectangle())
+        .onHover { hovering in
+            isHovered = hovering
+            onHoverChange?(hovering)
+        }
+        .onDisappear {
+            if isHovered {
+                isHovered = false
+                onHoverChange?(false)
+            }
+        }
     }
 }
 
 private struct EmbeddedBrowserView: View {
     @ObservedObject var browser: BrowserSession
+    @State private var hoveredTabID: ObjectIdentifier?
 
     var body: some View {
         if let active = browser.selectedEmbeddedTab {
             VStack(spacing: 0) {
                 if browser.openControllers.count > 1 {
+                    let tabs = browser.openControllers
+                    let selectedIndex = tabs.firstIndex(where: { $0 === browser.selectedEmbeddedTab })
+                    let hoveredIndex = hoveredTabID.flatMap { id in
+                        tabs.firstIndex(where: { ObjectIdentifier($0) == id })
+                    }
                     EmbeddedBrowserTabScrollStrip(selection: browser.selectedEmbeddedTab) {
-                        ForEach(browser.openControllers, id: \.self) { tab in
+                        ForEach(Array(tabs.enumerated()), id: \.element) { index, tab in
+                            let isSelected = index == selectedIndex
+                            let isHovered = index == hoveredIndex
+                            let tabID = ObjectIdentifier(tab)
                             EmbeddedBrowserTabItem(
                                 title: tab.tabTitle,
                                 icon: tab.tabIcon,
-                                isSelected: browser.selectedEmbeddedTab === tab,
+                                isSelected: isSelected,
+                                showsTrailingSeparator: EmbeddedBrowserTabLayout.showsTrailingSeparator(
+                                    at: index,
+                                    count: tabs.count,
+                                    selectedIndex: selectedIndex,
+                                    hoveredIndex: hoveredIndex
+                                ),
                                 onSelect: { browser.selectEmbeddedTab(tab) },
-                                onClose: { browser.closeEmbeddedTab(tab) }
+                                onClose: { browser.closeEmbeddedTab(tab) },
+                                onHoverChange: { hovering in
+                                    if hovering {
+                                        hoveredTabID = tabID
+                                    } else if hoveredTabID == tabID {
+                                        hoveredTabID = nil
+                                    }
+                                }
                             )
-                            .frame(minWidth: 136, idealWidth: 196, maxWidth: 236)
+                            .frame(minWidth: 120, idealWidth: 180, maxWidth: 220)
+                            .zIndex(isSelected ? 2 : (isHovered ? 1 : 0))
                             .id(tab)
                         }
                     }
